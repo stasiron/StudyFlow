@@ -13,12 +13,18 @@ from typing import Any
 
 from .config import default_downloads_dir, load_config
 
-KINDS: dict[str, str] = {
+# Formy zajęć są własne dla każdego przedmiotu: zawsze „Ogólne” + dowolne nazwane przez użytkownika.
+DEFAULT_FORM = "ogolny"
+DEFAULT_FORM_NAME = "Ogólne"
+# nazwy form z wersji 1 (wtedy stała lista) — tylko do migracji i jako awaryjna nazwa
+LEGACY_FORMS: dict[str, str] = {
     "wyklad": "Wykład",
     "cwiczenia": "Ćwiczenia",
     "laboratorium": "Laboratorium",
-    "ogolny": "Ogólny",
+    "ogolny": DEFAULT_FORM_NAME,
 }
+REPEATS = ("once", "weekly", "odd", "even", "every_n", "monthly", "dates")
+DATA_VERSION = 2
 
 EVENT_KINDS: dict[str, str] = {
     "kolokwium": "Kolokwium",
@@ -40,7 +46,7 @@ DROP_DIR = "_wrzuc_nagrania"
 INTERNAL_DIR = ".studyflow"
 
 DEFAULT_DATA: dict[str, Any] = {
-    "version": 1,
+    "version": DATA_VERSION,
     "settings": {
         "study_language": "pl",       # w jakim języku uczę się (lekcje)
         "terminology": "pl",          # jakie terminy w lekcjach
@@ -61,9 +67,11 @@ DEFAULT_DATA: dict[str, Any] = {
         },
     },
     "semester": {"name": "", "start": "", "end": ""},
-    "subjects": [],      # {id, name, color, kinds, class_language, study_language, terminology, glossary}
-    "schedule": [],      # {id, subject, kind, weekday(0=pon), start, end, room, weeks: all|odd|even}
-    "events": [],        # {id, subject, kind, date, time, title, notes}
+    "subjects": [],      # {id, name, color, forms: [{id, name}], class_language, study_language, terminology, glossary}
+    # zajęcia w planie; subject=None → zwykły wpis w kalendarzu (title), bez nagrań i lekcji
+    "schedule": [],      # {id, subject, title, kind(=id formy), weekday(0=pon), date, start, end, room, notes,
+                         #  repeat: once|weekly|odd|even|every_n|monthly|dates, every, dates, until, skip}
+    "events": [],        # {id, subject, kind, date, time, end, room, title, notes}
     "days_off": [],      # {date, note}
     "recordings": [],    # patrz importer.py
 }
@@ -80,6 +88,67 @@ def slugify(text: str) -> str:
 
 def new_id() -> str:
     return uuid.uuid4().hex[:10]
+
+
+def default_forms() -> list[dict[str, str]]:
+    return [{"id": DEFAULT_FORM, "name": DEFAULT_FORM_NAME}]
+
+
+def normalize_entry(e: dict[str, Any]) -> dict[str, Any]:
+    """Uzupełnia brakujące pola wpisu planu (dla starych i niepełnych danych)."""
+    e.setdefault("subject", None)
+    e.setdefault("title", "")
+    e.setdefault("kind", DEFAULT_FORM)
+    e.setdefault("date", "")
+    e.setdefault("room", "")
+    e.setdefault("notes", "")
+    if e.get("repeat") not in REPEATS:
+        e["repeat"] = "weekly"
+    e.setdefault("every", 2)
+    e.setdefault("dates", [])
+    e.setdefault("until", "")
+    e.setdefault("skip", [])
+    return e
+
+
+def migrate(data: dict[str, Any]) -> bool:
+    """Wersja 1 → 2: stałe rodzaje zajęć → formy przedmiotu, weeks → repeat. Zwraca True, gdy coś zmieniono."""
+    changed = False
+    if int(data.get("version") or 1) < 2:
+        for s in data.get("subjects", []):
+            used = set(s.pop("kinds", None) or [])
+            used |= {e.get("kind") for e in data.get("schedule", []) if e.get("subject") == s["id"]}
+            used |= {r.get("kind") for r in data.get("recordings", []) if r.get("subject") == s["id"]}
+            used.discard(None)
+            used.discard("")
+            forms = default_forms()
+            for k in ("wyklad", "cwiczenia", "laboratorium"):
+                if k in used:
+                    forms.append({"id": k, "name": LEGACY_FORMS[k]})
+            for k in sorted(used - set(LEGACY_FORMS)):
+                forms.append({"id": k, "name": k})
+            s["forms"] = forms
+        for e in data.get("schedule", []):
+            weeks = e.pop("weeks", "all")
+            e["repeat"] = {"odd": "odd", "even": "even"}.get(weeks, "weekly")
+        data["version"] = DATA_VERSION
+        changed = True
+    # zawsze: każdy przedmiot ma „Ogólne”, każdy wpis ma komplet pól
+    for s in data.get("subjects", []):
+        forms = s.get("forms") or []
+        if not any(f.get("id") == DEFAULT_FORM for f in forms):
+            s["forms"] = default_forms() + forms
+            changed = True
+    for e in data.get("schedule", []):
+        before = dict(e)
+        normalize_entry(e)
+        changed = changed or before != e
+    for ev in data.get("events", []):
+        for k in ("end", "room", "time", "notes", "title"):
+            if k not in ev:
+                ev[k] = ""
+                changed = True
+    return changed
 
 
 class Store:
@@ -104,10 +173,19 @@ class Store:
             if self.file.exists():
                 try:
                     raw = json.loads(self.file.read_text(encoding="utf-8"))
+                    old_version = int(raw.get("version") or 1)
                     _deep_merge(data, raw)
-                except (OSError, json.JSONDecodeError):
+                    data["version"] = old_version
+                    if old_version < DATA_VERSION:
+                        # kopia danych sprzed zmiany formatu — można do niej wrócić ręcznie
+                        keep = self.root / INTERNAL_DIR / f"studyflow.v{old_version}.json"
+                        if not keep.exists():
+                            keep.write_text(self.file.read_text(encoding="utf-8"), encoding="utf-8")
+                except (OSError, json.JSONDecodeError, ValueError, TypeError):
                     backup = self.file.with_suffix(f".broken-{date.today()}.json")
                     self.file.replace(backup)
+                    data = copy.deepcopy(DEFAULT_DATA)
+            migrate(data)
             self._data = data
             self._save_unlocked()
 
@@ -139,6 +217,19 @@ class Store:
                 if s["id"] == sid:
                     return copy.deepcopy(s)
         return None
+
+    def forms(self, sid: str | None) -> list[dict[str, str]]:
+        s = self.subject(sid) if sid else None
+        return (s or {}).get("forms") or default_forms()
+
+    def form_name(self, sid: str | None, kind: str) -> str:
+        for f in self.forms(sid):
+            if f["id"] == kind:
+                return f["name"]
+        return LEGACY_FORMS.get(kind, kind)
+
+    def has_form(self, sid: str | None, kind: str) -> bool:
+        return bool(sid) and self.subject(sid) is not None and any(f["id"] == kind for f in self.forms(sid))
 
     def recording(self, rid: str) -> dict[str, Any] | None:
         with self._lock:

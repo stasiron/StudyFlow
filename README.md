@@ -3,7 +3,7 @@
 Nagrywasz zajęcia → wrzucasz nagranie → StudyFlow sam rozpoznaje, z jakich to zajęć (po planie),
 robi transkrypcję WhisperX (trudna akustyka, akcenty, podział na mówców) → Claude robi z niej
 krótkie lekcje z quizami, ściągi i słowniczek → wszystko na jednej stronie: **Nauka → przedmiot →
-wykład / ćwiczenia / laboratorium → daty, kolokwia, lekcje**. Rozmowy z Claude działają też z telefonu.
+forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Rozmowy z Claude działają też z telefonu.
 
 ## Instalacja (Windows)
 
@@ -26,7 +26,12 @@ wykład / ćwiczenia / laboratorium → daty, kolokwia, lekcje**. Rozmowy z Clau
 
 ## Codzienne użycie
 
-1. **Plan zajęć** (raz na semestr): przedmioty, godziny, tygodnie parzyste/nieparzyste, dni wolne, kolokwia.
+1. **Plan zajęć** (raz na semestr): kliknij godzinę w tygodniu (albo przeciągnij, żeby zaznaczyć dokładny czas)
+   i wybierz, co to jest — zajęcia, kolokwium, egzamin, termin oddania — z jakiego przedmiotu albo pod dowolną nazwą
+   (wtedy to zwykły wpis w kalendarzu). Powtarzanie: jednorazowo, co tydzień, co 2 tygodnie (parzyste/nieparzyste),
+   co N tygodni, raz w miesiącu (np. 2. środa), w wybrane dni; pojedyncze zajęcia można odwołać.
+   Każdy przedmiot ma formę „Ogólne” i dowolne własne formy (np. Wykład, Konwersatorium) — każda ma swoje
+   nagrania i lekcje. Godziny przedmiotu ustawisz też na jego stronie, w karcie „Plan zajęć”.
    Polskie święta (1 i 11 listopada, Wigilia, Wielkanoc, Boże Ciało…) są dniami wolnymi automatycznie — można to wyłączyć.
 2. **Nagrania**: przeciągnij pliki do panelu albo kliknij **„Odbieram nagrania”** i wyślij je z telefonu przez
    LocalSend — każdy nowy plik audio w folderze odbioru (domyślnie *Pobrane*) zostanie zaimportowany.

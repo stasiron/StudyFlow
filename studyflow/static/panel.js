@@ -103,7 +103,6 @@ function toast(msg, ms = 4000) {
 const subj = (id) => S.data.subjects.find((s) => s.id === id);
 const subjName = (id) => (subj(id) || { name: id || "?" }).name;
 const subjColor = (id) => (subj(id) || {}).color || "#8a8f99";
-const kindName = (k) => S.kinds[k] || k;
 const pad = (n) => String(n).padStart(2, "0");
 const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parseISO = (s) => new Date(s.slice(0, 10) + "T12:00:00");
@@ -142,26 +141,6 @@ function langSummary(s) {
   const cls = { en: "po angielsku", pl: "po polsku", auto: "w różnych językach" }[cl] || cl;
   const stl = { en: "po angielsku", pl: "po polsku" }[sl] || sl;
   return `Zajęcia ${cls} · nauka ${stl}`;
-}
-// formy zajęć przedmiotu: wybrane w ustawieniach + te, które są w planie lub mają nagrania
-function kindsOf(sid) {
-  const own = (subj(sid) || {}).kinds || [];
-  const k = Object.keys(S.kinds).filter((k) => own.includes(k) || S.data.schedule.some((e) => e.subject === sid && e.kind === k) || S.data.recordings.some((r) => r.subject === sid && r.kind === k));
-  return k.length ? k : ["wyklad"];
-}
-const slotText = (e) => `${WD_SHORT[e.weekday]} ${e.start}–${e.end}${e.weeks !== "all" ? (e.weeks === "odd" ? " (nieparz.)" : " (parz.)") : ""}${e.room ? " · sala " + e.room : ""}`;
-function kindPicker(selected, locked = []) {
-  return h("div", { class: "kind-pick" }, Object.entries(S.kinds).map(([k, label]) =>
-    h("label", { class: "kchip", title: locked.includes(k) ? "Ta forma jest w planie albo ma nagrania" : "" },
-      h("input", { type: "checkbox", value: k, checked: selected.includes(k) || locked.includes(k), disabled: locked.includes(k), "data-kind": "1" }), h("span", {}, label))));
-}
-const pickedKinds = (root) => [...root.querySelectorAll("input[data-kind]:checked")].map((i) => i.value);
-function usedKinds(sid) {
-  return Object.keys(S.kinds).filter((k) => S.data.schedule.some((e) => e.subject === sid && e.kind === k) || S.data.recordings.some((r) => r.subject === sid && r.kind === k));
-}
-async function addKind(s, k) {
-  await api("/api/subjects", "POST", { ...s, kinds: [...new Set([...(s.kinds || []), ...usedKinds(s.id), k])] });
-  await refresh();
 }
 function statusPill(r) {
   const [label, cls, ic] = STATUS[r.status] || [r.status, "", "info"];
@@ -232,6 +211,11 @@ function welcome() {
     h("div", { class: "row" }, btn("Dodaj pierwszy przedmiot", () => subjectDialog(null), "primary lg", "plus")));
 }
 function classRow(c) {
+  if (!c.subject) return h("div", { class: "cls" },
+    h("div", { class: "time" }, c.start, h("span", {}, c.end)),
+    h("div", { class: "bar", style: { background: "#8a8f99" } }),
+    h("div", {}, h("div", { class: "name" }, c.title), c.room || c.notes ? h("div", { class: "meta" }, [c.room ? "Sala " + c.room : null, c.notes].filter(Boolean).join(" · ")) : null),
+    h("div", { class: "acts" }, iconBtn("edit", "Zmień", () => planDialog({ entry: S.data.schedule.find((e) => e.id === c.id) || c, on: S.today }))));
   const recs = S.data.recordings.filter((r) => r.subject === c.subject && r.kind === c.kind && (r.start || "").startsWith(S.today));
   const busy = recs.some((r) => ["queued", "transcribing"].includes(r.status));
   const hasText = recs.some((r) => r.status === "done");
@@ -241,7 +225,7 @@ function classRow(c) {
     h("div", { class: "time" }, c.start, h("span", {}, c.end)),
     h("div", { class: "bar", style: { background: subjColor(c.subject) } }),
     h("div", {},
-      h("div", { class: "name" }, subjName(c.subject), h("span", { class: "muted", style: "font-weight:400" }, " · " + kindName(c.kind))),
+      h("div", { class: "name" }, subjName(c.subject), h("span", { class: "muted", style: "font-weight:400" }, c.kind !== DEFAULT_FORM ? " · " + kindName(c.subject, c.kind) : "")),
       c.room ? h("div", { class: "meta" }, "Sala " + c.room) : null,
       h("div", { class: "pipe" }, step("Nagranie", recs.length > 0), step(busy ? "Transkrypcja…" : "Tekst", hasText, busy), step("Lekcje", lessons))),
     h("div", { class: "acts" },
@@ -259,7 +243,7 @@ function todoItems() {
   for (const r of S.data.recordings) if (r.transcript && r.status === "done" && !r.lessons_made && r.subject) (groups[r.subject + "|" + r.kind] ||= []).push(r);
   for (const [key, rs] of Object.entries(groups)) {
     const [sid, kind] = key.split("|");
-    out.push(item("sparkles", "", `${subjName(sid)} · ${kindName(kind)}`, plural(rs.length, "nowa transkrypcja", "nowe transkrypcje", "nowych transkrypcji") + " bez lekcji",
+    out.push(item("sparkles", "", `${subjName(sid)}${kind !== DEFAULT_FORM ? " · " + kindName(sid, kind) : ""}`, plural(rs.length, "nowa transkrypcja", "nowe transkrypcje", "nowych transkrypcji") + " bez lekcji",
       btn("Zrób lekcje", () => lessonDialog(sid, kind), "soft sm")));
   }
   if (ENGINE && !ENGINE.installed) out.push(item("cpu", "", "Zainstaluj rozpoznawanie mowy", "Bez tego nagrania nie zamienią się w tekst.", btn("Ustawienia", () => go("#ustawienia"), "sm")));
@@ -289,10 +273,10 @@ function eventsCard(list, emptyText) {
   return h("div", { class: "card flush" }, list.length ? list.map((e) => {
     const d = parseISO(e.date);
     const n = daysUntil(e.date);
-    return h("div", { class: "ev", style: "cursor:pointer", onclick: () => eventDialog(e) },
+    return h("div", { class: "ev", style: "cursor:pointer", onclick: () => planDialog({ event: e }) },
       h("div", { class: "date" }, h("b", {}, d.getDate()), h("span", {}, MONTHS[d.getMonth()])),
-      h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, `${S.event_kinds[e.kind] || e.kind} · ${subjName(e.subject)}`),
-        h("div", { class: "small muted" }, [e.title, e.time].filter(Boolean).join(" · ") || cap(plDate(e.date)))),
+      h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, `${S.event_kinds[e.kind] || e.kind} · ${e.subject ? subjName(e.subject) : e.title}`),
+        h("div", { class: "small muted" }, [e.subject ? e.title : null, e.time ? e.time + (e.end ? "–" + e.end : "") : null, e.room ? "sala " + e.room : null].filter(Boolean).join(" · ") || cap(plDate(e.date)))),
       h("span", { class: "pill " + (n <= 7 && n >= 0 ? "warn" : "") }, countdown(e.date)));
   }) : emptyBox("calendar", emptyText));
 }
@@ -308,7 +292,7 @@ function viewSubjects() {
   return page;
 }
 function subjectCard(s) {
-  const kinds = kindsOf(s.id);
+  const forms = ownForms(s.id);
   const recs = S.data.recordings.filter((r) => r.subject === s.id);
   const days = [...new Set(S.data.schedule.filter((e) => e.subject === s.id).sort((a, b) => a.weekday - b.weekday).map((e) => WD_SHORT[e.weekday]))];
   const next = S.data.events.filter((e) => e.subject === s.id && e.date >= S.today).sort((a, b) => a.date.localeCompare(b.date))[0];
@@ -316,7 +300,7 @@ function subjectCard(s) {
   return h("div", { class: "card subject", style: { "--c": s.color }, onclick: () => go("#przedmiot/" + s.id) },
     h("div", { class: "row between" }, h("h3", {}, s.name), fresh ? h("span", { class: "pill acc" }, icon("sparkles"), `${fresh} nowe`) : null),
     h("p", { class: "lead small" }, langSummary(s)),
-    h("div", { class: "kinds" }, kinds.map((k) => h("span", { class: "pill" }, kindName(k)))),
+    forms.length ? h("div", { class: "kinds" }, forms.map((f) => h("span", { class: "pill" }, f.name))) : null,
     h("div", { class: "foot" },
       h("span", {}, days.length ? days.join(", ") : "bez planu"),
       h("span", {}, plural(recs.length, "nagranie", "nagrania", "nagrań")),
@@ -327,7 +311,10 @@ function viewSubject(r) {
   const s = subj(r.args[0]);
   if (!s) return h("div", { class: "page" }, emptyBox("book", "Nie ma takiego przedmiotu.", btn("Wróć do przedmiotów", () => go("#przedmioty"))));
   const kinds = kindsOf(s.id);
-  const kind = kinds.includes(r.args[1]) ? r.args[1] : (S.kinds[r.args[1]] ? r.args[1] : kinds[0]);
+  // bez wskazanej formy: ta, w której coś się dzieje (nagrania, plan), inaczej „Ogólne”
+  const kind = kinds.includes(r.args[1]) ? r.args[1]
+    : kinds.find((k) => S.data.recordings.some((x) => x.subject === s.id && x.kind === k))
+      || kinds.find((k) => S.data.schedule.some((x) => x.subject === s.id && x.kind === k)) || kinds[0];
   const page = h("div", { class: "page" });
   page.append(h("div", { class: "head" },
     h("div", { class: "shead" }, h("div", { class: "badge", style: { background: s.color } }, s.name.charAt(0).toUpperCase()),
@@ -336,26 +323,10 @@ function viewSubject(r) {
       btn("Folder", () => api("/api/open-folder", "POST", { subject: s.id, kind }), "ghost", "folder"),
       btn("Ustawienia przedmiotu", () => subjectDialog(s), "", "sliders"))));
 
-  const allKinds = [...new Set([...kinds, kind])];
-  const others = Object.keys(S.kinds).filter((k) => !allKinds.includes(k));
   const recs = S.data.recordings.filter((x) => x.subject === s.id && x.kind === kind);
   const fresh = recs.filter((x) => x.status === "done" && !x.lessons_made).length;
-
-  // formy zajęć i ich miejsce w planie tygodnia
-  const slotsOf = (k) => S.data.schedule.filter((e) => e.subject === s.id && e.kind === k).sort((a, b) => a.weekday - b.weekday || a.start.localeCompare(b.start));
-  page.append(sec("Formy zajęć i plan", others.length ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); addKindDialog(s, others); } }, "+ Dodaj formę") : null),
-    h("div", { class: "card flush forms", style: "margin-bottom:26px" }, allKinds.map((k) => {
-      const sl = slotsOf(k);
-      return h("div", { class: "form-row" + (k === kind ? " on" : "") },
-        h("button", { type: "button", class: "fname", onclick: () => go(`#przedmiot/${s.id}/${k}`), title: "Pokaż nagrania i lekcje" }, kindName(k)),
-        h("div", { class: "slots" }, sl.length
-          ? sl.map((e) => h("button", { type: "button", class: "chip", title: "Zmień godziny", onclick: () => scheduleDialog(e) }, icon("clock"), slotText(e)))
-          : h("span", { class: "muted small" }, "Nie ma w planie — nie pojawi się w kalendarzu.")),
-        btn(sl.length ? "Kolejny termin" : "Dodaj do planu", () => scheduleDialog(null, { subject: s.id, kind: k }), sl.length ? "ghost sm" : "soft sm", "plus"));
-    })));
-
   page.append(h("div", { class: "row between", style: "margin-bottom:22px" },
-    h("div", { class: "seg" }, allKinds.map((k) => h("button", { class: k === kind ? "on" : "", onclick: () => go(`#przedmiot/${s.id}/${k}`) }, kindName(k)))),
+    formsBar(s, kind),
     h("div", { class: "row" },
       btn("Rozmowa z Claude", () => openTerminal(s.id, kind), "", "chat", { title: "Otwiera okno rozmowy z Claude w folderze tych zajęć (widoczne też na telefonie)" }),
       btn(fresh ? `Zrób lekcje (${fresh} nowe)` : "Zrób lekcje", () => lessonDialog(s.id, kind), "primary", "sparkles", { disabled: !recs.some((x) => x.transcript) }))));
@@ -396,17 +367,18 @@ function classCols(s, kind, d) {
   return [
     h("div", {}, sec("Zajęcia"), h("div", { class: "card flush" }, days)),
     h("div", {},
+      subjectPlanCard(s, kind),
       sec("Lekcje", d.lessons.length ? String(d.lessons.length) : null),
       h("div", { class: "card flush" }, lessons.length ? lessons.map((l) => lessonRow(l, false)) : emptyBox("sparkles", "Lekcje pojawią się tutaj, gdy klikniesz „Zrób lekcje”.")),
       d.refs.length ? [sec("Ściągi i słowniczek"), h("div", { class: "card flush" }, d.refs.map((l) => lessonRow(l, true)))] : null,
-      sec("Terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); eventDialog(null, s.id); } }, "+ Dodaj")),
+      sec("Terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); planDialog({ type: "kolokwium", subject: s.id }); } }, "+ Dodaj")),
       eventsCard(evs, "Brak terminów."),
       d.page ? h("div", { style: "margin-top:14px" }, btn("Strona zajęć", () => go(readerHref(d.page)), "ghost sm", "open")) : null),
   ];
 }
 async function openTerminal(sid, kind) {
   await api("/api/claude/terminal", "POST", { subject: sid, kind });
-  toast(`Otworzyłem rozmowę „${subjName(sid)} – ${kindName(kind)}”. Na telefonie znajdziesz ją w aplikacji Claude → Code.`, 7000);
+  toast(`Otworzyłem rozmowę „${subjName(sid)} – ${kindName(sid, kind)}”. Na telefonie znajdziesz ją w aplikacji Claude → Code.`, 7000);
 }
 
 // ================================================================= CZYTNIK (lekcje, transkrypcje, strona nauki)
@@ -464,11 +436,11 @@ function assignCard(r) {
     e.preventDefault(); const d = formData(f);
     if (!d.subject) { toast("Wybierz przedmiot"); return; }
     await api(`/api/recordings/${r.id}/assign`, "POST", d); toast("Przypisano"); refresh(); } },
-    field("Przedmiot", sel("subject", subjectOptions(true), "")),
-    field("Zajęcia", sel("kind", S.kinds, "wyklad")),
+    field("Przedmiot", sel("subject", subjectOptions(true), "", { onchange: (e) => f.kind.replaceChildren(...sel("kind", formOptions(e.target.value), DEFAULT_FORM).children) })),
+    field("Forma zajęć", sel("kind", formOptions(null), DEFAULT_FORM)),
     field("Początek nagrania", h("input", { type: "datetime-local", name: "start", value: (r.start || "").slice(0, 16),
       onchange: async (e) => { const m = await api(`/api/recordings/${r.id}/suggest`, "POST", { start: e.target.value });
-        if (m.match) { f.subject.value = m.match.subject; f.kind.value = m.match.kind; toast(`Pasuje do: ${subjName(m.match.subject)} · ${kindName(m.match.kind)}`); } } })),
+        if (m.match) { f.subject.value = m.match.subject; f.kind.replaceChildren(...sel("kind", formOptions(m.match.subject), m.match.kind).children); f.kind.value = m.match.kind; toast(`Pasuje do: ${subjName(m.match.subject)} · ${kindName(m.match.subject, m.match.kind)}`); } } })),
     h("div", { class: "row wide" }, h("button", { class: "btn primary" }, icon("check"), "Przypisz"), btn("Usuń", () => delRec(r), "ghost danger", "trash")));
   const src = { filename: "z nazwy pliku", metadata: "z danych nagrania", mtime: "z daty pliku — może być niedokładna", manual: "wpisana ręcznie" }[r.start_source] || "";
   return h("div", { class: "card assign" },
@@ -481,7 +453,7 @@ function recRow(r) {
   return h("div", { class: "rec" },
     h("span", { class: "dot", style: { background: subjColor(r.subject) } }),
     h("div", { class: "grow" },
-      h("div", { style: "font-weight:560" }, `${subjName(r.subject)} · ${kindName(r.kind)}`),
+      h("div", { style: "font-weight:560" }, `${subjName(r.subject)}${r.kind && r.kind !== DEFAULT_FORM ? " · " + kindName(r.subject, r.kind) : ""}`),
       h("div", { class: "small muted" }, [r.start ? `${cap(plDate(r.start))}, ${fmtTime(r.start)}` : null, fmtDur(r.duration), r.speakers ? plural(r.speakers, "mówca", "mówców", "mówców") : null].filter(Boolean).join(" · ")),
       r.error ? h("div", { class: "small", style: "color:var(--bad);margin-top:2px" }, r.error) : null),
     statusPill(r),
@@ -500,61 +472,17 @@ async function delRec(r) {
 function viewPlan() {
   const sem = S.data.semester;
   const page = h("div", { class: "page" }, head("Plan zajęć", sem.name || (sem.start ? `Semestr od ${shortDate(sem.start)}` : "Tydzień zajęć — kliknij w wolne miejsce, żeby dodać zajęcia."),
-    S.data.subjects.length ? [weekOffset ? btn("Ten tydzień", () => { weekOffset = 0; render(true); }, "ghost") : null, btn("Dodaj termin", () => eventDialog(null), "", "calendar"), btn("Dodaj zajęcia", () => scheduleDialog(null), "primary", "plus")] : []));
-  if (!S.data.subjects.length) {
-    page.append(h("div", { class: "note" }, icon("info"), h("div", { class: "grow" }, "Najpierw dodaj przedmiot — potem ułożysz dla niego plan."), btn("Dodaj przedmiot", () => subjectDialog(null), "primary sm", "plus")));
-    return page;
-  }
+    [weekOffset ? btn("Ten tydzień", () => { weekOffset = 0; render(true); }, "ghost") : null, btn("Dodaj do planu", () => planDialog({}), "primary", "plus")]));
+  page.append(h("p", { class: "small muted plan-tip" }, icon("info"), " Kliknij godzinę w tygodniu albo przeciągnij, żeby zaznaczyć dokładny czas — potem wybierz, co to jest."));
   page.append(weekGrid());
   const evs = [...S.data.events].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const future = evs.filter((e) => e.date >= S.today), past = evs.filter((e) => e.date < S.today);
   page.append(h("div", { class: "cols", style: "margin-top:10px" },
-    h("div", {}, sec("Kolokwia, egzaminy, terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); eventDialog(null); } }, "+ Dodaj")),
+    h("div", {}, sec("Kolokwia, egzaminy, terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); planDialog({ type: "kolokwium" }); } }, "+ Dodaj")),
       eventsCard(future, "Brak terminów — dodaj kolokwia, żeby Claude wiedział, na co się przygotować."),
       past.length ? h("details", { class: "adv" }, h("summary", {}, `Minione (${past.length})`), h("div", {}, eventsCard(past.reverse(), ""))) : null),
     h("div", {}, sec("Semestr"), semesterCard())));
   return page;
-}
-function weekGrid() {
-  const toMin = (t) => { const [a, b] = t.split(":").map(Number); return a * 60 + b; };
-  const sch = S.data.schedule;
-  const days = sch.some((e) => e.weekday >= 5) ? 7 : 5;
-  let h0 = 8, h1 = 17;
-  for (const e of sch) { h0 = Math.min(h0, Math.floor(toMin(e.start) / 60)); h1 = Math.max(h1, Math.ceil(toMin(e.end) / 60)); }
-  const PX = 52, height = (h1 - h0) * PX;
-  const now = new Date(), todayIdx = (now.getDay() + 6) % 7;
-  const monday = new Date(now); monday.setDate(now.getDate() - todayIdx + weekOffset * 7);
-  const curIdx = weekOffset === 0 ? todayIdx : -1;
-  const nav = (d) => (ev) => { ev.stopPropagation(); weekOffset = d === 0 ? 0 : weekOffset + d; render(true); };
-  const freeDays = {};
-  const grid = h("div", { class: "week", style: { gridTemplateColumns: `52px repeat(${days}, 1fr)` } },
-    h("div", { class: "wh wnav" }, h("button", { title: "Poprzedni tydzień", onclick: nav(-1) }, "‹"), h("button", { title: "Następny tydzień", onclick: nav(1) }, "›")));
-  for (let d = 0; d < days; d++) {
-    const dt = new Date(monday); dt.setDate(monday.getDate() + d);
-    const hol = (S.holidays || []).find((x) => x.date === isoDate(dt));
-    const off = S.data.days_off.find((x) => x.date === isoDate(dt));
-    grid.append(h("div", { class: "wh" + (d === curIdx ? " today" : "") + (hol || off ? " holiday" : ""), title: hol ? hol.name : off ? off.note || "Dzień wolny" : null },
-      `${WD_SHORT[d]} `, h("span", { class: "muted", style: "font-weight:400" }, dt.getDate()), hol || off ? h("small", {}, hol ? hol.name : off.note || "wolne") : null));
-    freeDays[d] = !!(hol || off);
-  }
-  const gut = h("div", { class: "gut", style: { height: height + "px" } });
-  for (let hh = h0; hh < h1; hh++) gut.append(h("span", { style: { top: (hh - h0) * PX + 3 + "px" } }, `${hh}:00`));
-  grid.append(gut);
-  for (let d = 0; d < days; d++) {
-    const col = h("div", { class: "col" + (d === curIdx ? " today" : "") + (freeDays[d] ? " holiday" : ""), style: { height: height + "px" }, title: "Kliknij, żeby dodać zajęcia",
-      onclick: (ev) => { if (ev.target !== col && !ev.target.classList.contains("hl")) return;
-        const hour = h0 + Math.floor(ev.offsetY / PX); scheduleDialog(null, { weekday: d, start: `${pad(hour)}:00`, end: `${pad(Math.min(hour + 1, 23))}:30` }); } });
-    for (let hh = 1; hh < h1 - h0; hh++) col.append(h("div", { class: "hl", style: { top: hh * PX + "px" } }));
-    for (const e of sch.filter((x) => x.weekday === d)) {
-      const top = (toMin(e.start) - h0 * 60) / 60 * PX, ht = Math.max(24, (toMin(e.end) - toMin(e.start)) / 60 * PX - 3);
-      col.append(h("div", { class: "slot", style: { top: top + "px", height: ht + "px", "--c": subjColor(e.subject) }, onclick: (ev) => { ev.stopPropagation(); scheduleDialog(e); } },
-        h("b", {}, subjName(e.subject)),
-        h("span", {}, `${kindName(e.kind)} · ${e.start}–${e.end}`),
-        ht > 60 ? h("div", {}, h("span", { class: "muted" }, [e.room ? "sala " + e.room : null, e.weeks !== "all" ? (e.weeks === "odd" ? "tyg. nieparzyste" : "tyg. parzyste") : null].filter(Boolean).join(" · "))) : null));
-    }
-    grid.append(col);
-  }
-  return grid;
 }
 function semesterCard() {
   const sem = S.data.semester;
@@ -729,15 +657,14 @@ function subjectDialog(s) {
   const sw = h("div", { class: "swatches" }, S.palette.map((c) => h("button", { type: "button", class: c === s.color ? "on" : "", style: { background: c }, title: c,
     onclick: (e) => { color.value = c; sw.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.currentTarget)); } })));
   const inherit = (o) => ({ "": "jak w ustawieniach", ...o });
-  const locked = isNew ? [] : usedKinds(s.id);
-  const kp = kindPicker(isNew ? ["wyklad"] : (s.kinds || []), locked);
+  const fe = formsEditor(isNew ? [{ id: DEFAULT_FORM, name: "Ogólne" }] : subjForms(s.id));
   const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
-    const kinds = pickedKinds(kp);
-    if (!kinds.length) { toast("Zaznacz przynajmniej jedną formę zajęć"); return; }
-    const out = await api("/api/subjects", "POST", { ...formData(f), id: s.id, kinds }); closeModal(); toast("Zapisano"); await refresh();
+    let out;
+    try { out = await api("/api/subjects", "POST", { ...formData(f), id: s.id, forms: fe.value() }); } catch { return; }
+    closeModal(); toast("Zapisano"); await refresh();
     if (isNew) go("#przedmiot/" + out.id); } },
     field("Nazwa", h("input", { name: "name", value: s.name, placeholder: "np. Fizyka", required: true })),
-    h("div", { class: "field" }, "Formy zajęć", kp, h("span", { class: "hint" }, "Godziny każdej formy ustawisz potem na stronie przedmiotu.")),
+    h("div", { class: "field" }, "Formy zajęć", fe.el, h("span", { class: "hint" }, "„Ogólne” jest zawsze. Dodaj własne, jeśli przedmiot ma np. wykład i ćwiczenia osobno — każda forma ma swoje nagrania i lekcje.")),
     h("div", { class: "field" }, "Kolor", sw, color),
     h("details", { class: "adv", open: !isNew && !!(s.class_language || s.study_language || s.terminology || s.glossary) }, h("summary", {}, "Język i słowa kluczowe"),
       h("div", { class: "form" },
@@ -752,45 +679,17 @@ function subjectDialog(s) {
       btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, isNew ? "Dodaj przedmiot" : "Zapisz")));
   modal(h("h2", {}, isNew ? "Nowy przedmiot" : "Ustawienia przedmiotu"), f);
 }
-function addKindDialog(s, others) {
-  modal(h("h2", {}, "Dodaj formę zajęć"), h("p", { class: "lead" }, `Jakie jeszcze zajęcia ma ${s.name}?`),
-    h("div", { class: "stack" }, others.map((k) => btn(kindName(k), async () => {
-      closeModal(); await addKind(s, k); go(`#przedmiot/${s.id}/${k}`);
-      if (k !== "ogolny") scheduleDialog(null, { subject: s.id, kind: k });
-    }, "", "plus"))),
-    acts(btn("Anuluj", closeModal, "ghost")));
-}
-function scheduleDialog(e, preset = {}) {
-  const isNew = !e;
-  e = e || { subject: S.data.subjects[0]?.id, kind: "wyklad", weekday: 0, start: "08:00", end: "09:30", room: "", weeks: "all", ...preset };
-  const days = {}; WEEKDAYS.forEach((d, i) => (days[i] = cap(d)));
-  const f = h("form", { class: "form", style: "grid-template-columns:1fr 1fr", onsubmit: async (ev) => { ev.preventDefault();
-    await api("/api/schedule", "POST", { ...formData(f), id: e.id }); closeModal(); toast("Zapisano"); refresh(); } },
-    field("Przedmiot", sel("subject", subjectOptions(false), e.subject)),
-    field("Rodzaj zajęć", sel("kind", S.kinds, e.kind)),
-    field("Dzień", sel("weekday", days, String(e.weekday))),
-    field("Tygodnie", sel("weeks", { all: "co tydzień", odd: "nieparzyste", even: "parzyste" }, e.weeks)),
-    field("Od", h("input", { type: "time", name: "start", value: e.start, required: true })),
-    field("Do", h("input", { type: "time", name: "end", value: e.end, required: true })),
-    field("Sala (opcjonalnie)", h("input", { name: "room", value: e.room }), "wide"),
-    h("div", { class: "wide" }, acts(isNew ? null : btn("Usuń z planu", async () => { await api(`/api/schedule/${e.id}`, "DELETE"); closeModal(); refresh(); }, "ghost danger left", "trash"),
-      btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, "Zapisz"))));
-  modal(h("h2", {}, isNew ? "Nowe zajęcia" : "Zajęcia"), f);
-}
-function eventDialog(e, sid) {
-  const isNew = !e;
-  e = e || { subject: sid || S.data.subjects[0]?.id, kind: "kolokwium", date: S.today, time: "", title: "", notes: "" };
-  const f = h("form", { class: "form", style: "grid-template-columns:1fr 1fr", onsubmit: async (ev) => { ev.preventDefault();
-    await api("/api/events", "POST", { ...formData(f), id: e.id }); closeModal(); toast("Zapisano"); refresh(); } },
-    field("Przedmiot", sel("subject", subjectOptions(false), e.subject)),
-    field("Rodzaj", sel("kind", S.event_kinds, e.kind)),
-    field("Data", h("input", { type: "date", name: "date", value: e.date, required: true })),
-    field("Godzina (opcjonalnie)", h("input", { type: "time", name: "time", value: e.time })),
-    field("Tytuł", h("input", { name: "title", value: e.title, placeholder: "np. Kolokwium 1 — kinematyka" }), "wide"),
-    field("Notatki", h("textarea", { name: "notes", placeholder: "Zakres materiału, sala, co można mieć ze sobą…" }, e.notes), "wide", "Claude bierze to pod uwagę, przygotowując lekcje."),
-    h("div", { class: "wide" }, acts(isNew ? null : btn("Usuń", async () => { await api(`/api/events/${e.id}`, "DELETE"); closeModal(); refresh(); }, "ghost danger left", "trash"),
-      btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, "Zapisz"))));
-  modal(h("h2", {}, isNew ? "Nowy termin" : "Termin"), f);
+function formsEditor(forms) {
+  const list = h("div", { class: "forms-ed" });
+  const row = (f) => h("div", { class: "fe-row", "data-id": f.id || "" },
+    h("input", { "data-form": "1", value: f.name, placeholder: "np. Wykład, Ćwiczenia, Konwersatorium", disabled: f.id === DEFAULT_FORM, title: f.id === DEFAULT_FORM ? "Forma ogólna — jest zawsze" : "" }),
+    f.id === DEFAULT_FORM ? h("span", { class: "fe-sp" }) : iconBtn("trash", "Usuń formę (tylko bez nagrań)", (e) => e.currentTarget.closest(".fe-row").remove(), "danger"));
+  forms.forEach((f) => list.append(row(f)));
+  const add = btn("Dodaj formę", () => { const r = row({ id: "", name: "" }); list.append(r); r.querySelector("input").focus(); }, "ghost sm", "plus");
+  return {
+    el: h("div", { class: "stack", style: "gap:8px" }, list, h("div", {}, add)),
+    value: () => [...list.querySelectorAll(".fe-row")].map((r) => ({ id: r.dataset.id, name: r.querySelector("input").value.trim() })).filter((x) => x.id === DEFAULT_FORM || x.name),
+  };
 }
 function lessonDialog(sid, kind) {
   const recs = S.data.recordings.filter((r) => r.subject === sid && r.kind === kind && r.transcript).sort((a, b) => (b.start || "").localeCompare(a.start || ""));
@@ -804,7 +703,7 @@ function lessonDialog(sid, kind) {
       r.lessons_made ? h("span", { class: "pill ok" }, icon("check"), "lekcje są") : h("span", { class: "pill acc" }, "nowe")))),
     field("Dodatkowe życzenia (opcjonalnie)", h("textarea", { name: "extra", placeholder: "np. skup się na zadaniach obliczeniowych; za tydzień kolokwium z tego działu" })),
     acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, icon("sparkles"), "Zrób lekcje")));
-  modal(h("h2", {}, `Lekcje · ${subjName(sid)}, ${kindName(kind).toLowerCase()}`),
+  modal(h("h2", {}, `Lekcje · ${subjName(sid)}${kind !== DEFAULT_FORM ? ", " + kindName(sid, kind).toLowerCase() : ""}`),
     h("p", { class: "lead" }, "Claude przeczyta zaznaczone transkrypcje i przygotuje lekcje, ściągę i słowniczek. Korzysta z limitu Twojej subskrypcji Claude."), f);
 }
 function phoneDialog() {

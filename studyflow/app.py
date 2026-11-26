@@ -16,8 +16,8 @@ from starlette.types import Scope
 
 from . import __version__, backup, claude_tools, engine, holidays, importer, jobs, schedule, site, workspace
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
-from .store import (EVENT_KINDS, INBOX_DIR, KINDS, LANGS, PALETTE, SUBJECTS_DIR, TERMINOLOGY, get_store,
-                    new_id, reset_store, slugify)
+from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATS, SUBJECTS_DIR, TERMINOLOGY,
+                    default_forms, get_store, new_id, reset_store, slugify)
 
 log = logging.getLogger("studyflow")
 
@@ -120,7 +120,6 @@ def state() -> dict[str, Any]:
         "today": today.isoformat(),
         "today_classes": schedule.classes_on(today, data),
         "holidays": _holidays_for(data, today) if data["settings"].get("polish_holidays", True) else [],
-        "kinds": KINDS,
         "event_kinds": EVENT_KINDS,
         "langs": LANGS,
         "terminology": TERMINOLOGY,
@@ -168,13 +167,75 @@ def _upsert(collection: str, item: dict, id_key: str = "id") -> dict:
     return out
 
 
+def _find_subject_by_name(store, name: str) -> dict | None:
+    key = name.strip().casefold()
+    return next((x for x in store.snapshot()["subjects"] if x["name"].strip().casefold() == key), None)
+
+
+def _clean_forms(store, sid: str, forms_in: list) -> list[dict]:
+    """Formy przedmiotu z formularza: „Ogólne” zawsze pierwsze, nowe dostają id z nazwy."""
+    old = {f["id"]: f for f in store.forms(sid)}
+    out = [{"id": DEFAULT_FORM, "name": (old.get(DEFAULT_FORM) or default_forms()[0])["name"]}]
+    used = {DEFAULT_FORM}
+    for f in forms_in:
+        if not isinstance(f, dict):
+            continue
+        name = (f.get("name") or "").strip()
+        fid = f.get("id") or ""
+        if fid == DEFAULT_FORM:
+            if name:
+                out[0]["name"] = name
+            continue
+        if not name:
+            continue
+        if fid not in old:
+            # nowa forma: id z nazwy, unikalne (także wobec form, które właśnie są usuwane — mają swoje foldery)
+            base, i = slugify(name), 2
+            fid = base
+            while fid in used or fid in old:
+                fid, i = f"{base}-{i}", i + 1
+        if fid in used:
+            continue
+        used.add(fid)
+        out.append({"id": fid, "name": name})
+    return out
+
+
+def _set_forms(store, sid: str, forms: list[dict]) -> dict:
+    """Zapisuje formy; usunięta forma nie może mieć nagrań, jej wpisy w planie przechodzą do „Ogólne”."""
+    keep = {f["id"] for f in forms}
+    data = store.snapshot()
+    removed = {f["id"] for f in store.forms(sid)} - keep
+    busy = [k for k in removed if any(r.get("subject") == sid and r.get("kind") == k for r in data["recordings"])]
+    if busy:
+        raise HTTPException(400, f"Forma „{store.form_name(sid, busy[0])}” ma nagrania — nie można jej usunąć "
+                                 "(możesz zmienić jej nazwę)")
+
+    def fn(d):
+        for x in d["subjects"]:
+            if x["id"] == sid:
+                x["forms"] = forms
+        for e in d["schedule"]:
+            if e.get("subject") == sid and e.get("kind") not in keep:
+                e["kind"] = DEFAULT_FORM
+        return next(x for x in d["subjects"] if x["id"] == sid)
+
+    out = store.update(fn)
+    for f in forms:
+        if f["id"] != DEFAULT_FORM or store.class_dir(sid, f["id"]).exists():
+            workspace.ensure_class(store, sid, f["id"])
+    schedule_rebuild()
+    return out
+
+
 @app.post("/api/subjects")
 def save_subject(item: dict = Body(...)):
     store = get_store()
     name = (item.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "Podaj nazwę przedmiotu")
-    if not item.get("id"):
+    is_new = not item.get("id")
+    if is_new:
         base = slugify(name)
         existing = {s["id"] for s in store.snapshot()["subjects"]}
         sid, i = base, 2
@@ -185,17 +246,48 @@ def save_subject(item: dict = Body(...)):
     clean = {k: item.get(k, "") for k in ("id", "name", "color", "class_language", "study_language",
                                           "terminology", "glossary")}
     clean["name"] = name
-    # formy zajęć (wykład, ćwiczenia, laboratorium…) wybrane przy przedmiocie
-    kinds = item.get("kinds")
-    if not isinstance(kinds, list):
-        kinds = (store.subject(clean["id"]) or {}).get("kinds", [])
-    clean["kinds"] = [k for k in KINDS if k in kinds]
+    if is_new:
+        clean["forms"] = default_forms()
     out = _upsert("subjects", clean)
     store.subject_dir(out["id"]).mkdir(parents=True, exist_ok=True)
-    for k in KINDS:
-        if k in clean["kinds"] or store.class_dir(out["id"], k).exists():
-            workspace.ensure_class(store, out["id"], k)
+    if isinstance(item.get("forms"), list):
+        out = _set_forms(store, out["id"], _clean_forms(store, out["id"], item["forms"]))
+    for f in store.forms(out["id"]):
+        if store.class_dir(out["id"], f["id"]).exists():
+            workspace.ensure_class(store, out["id"], f["id"])
     return out
+
+
+@app.post("/api/subjects/{sid}/forms")
+def subject_forms(sid: str, item: dict = Body(...)):
+    """Jedna zmiana formy: add (name) | rename (id, name) | delete (id)."""
+    store = get_store()
+    if not store.subject(sid):
+        raise HTTPException(404, "Nie ma takiego przedmiotu")
+    forms = [dict(f) for f in store.forms(sid)]
+    action, fid, name = item.get("action"), item.get("id", ""), (item.get("name") or "").strip()
+    if action == "add":
+        if not name:
+            raise HTTPException(400, "Podaj nazwę formy")
+        same = next((f for f in forms if f["name"].casefold() == name.casefold()), None)
+        if same:
+            return {"subject": store.subject(sid), "form": same}
+        forms.append({"name": name})
+    elif action == "rename":
+        if not name:
+            raise HTTPException(400, "Podaj nazwę formy")
+        for f in forms:
+            if f["id"] == fid:
+                f["name"] = name
+    elif action == "delete":
+        if fid == DEFAULT_FORM:
+            raise HTTPException(400, "Formy „Ogólne” nie można usunąć")
+        forms = [f for f in forms if f["id"] != fid]
+    else:
+        raise HTTPException(400)
+    subj = _set_forms(store, sid, _clean_forms(store, sid, forms))
+    form = next((f for f in subj["forms"] if f["name"].casefold() == name.casefold()), None) if name else None
+    return {"subject": subj, "form": form}
 
 
 @app.delete("/api/subjects/{sid}")
@@ -204,8 +296,8 @@ def delete_subject(sid: str):
 
     def fn(d):
         d["subjects"] = [s for s in d["subjects"] if s["id"] != sid]
-        d["schedule"] = [e for e in d["schedule"] if e["subject"] != sid]
-        d["events"] = [e for e in d["events"] if e["subject"] != sid]
+        d["schedule"] = [e for e in d["schedule"] if e.get("subject") != sid]
+        d["events"] = [e for e in d["events"] if e.get("subject") != sid]
 
     store.update(fn)
     schedule_rebuild()
@@ -213,24 +305,84 @@ def delete_subject(sid: str):
     return {"ok": True, "files_kept": str(store.subject_dir(sid))}
 
 
+def _check_times(start: str | None, end: str | None) -> None:
+    try:
+        for t in (start, end):
+            if t:
+                schedule.parse_hm(t)
+    except (ValueError, IndexError):
+        raise HTTPException(400, "Godziny w formacie GG:MM") from None
+
+
 @app.post("/api/schedule")
 def save_schedule(item: dict = Body(...)):
+    """Zajęcia w planie (z powtarzaniem) albo zwykły wpis w kalendarzu (bez przedmiotu)."""
     store = get_store()
-    if item.get("kind") not in KINDS or not store.subject(item.get("subject", "")):
-        raise HTTPException(400, "Wybierz przedmiot i typ zajęć")
+    sid = item.get("subject") or None
+    title = (item.get("title") or "").strip()
+    if not sid and title:
+        match = _find_subject_by_name(store, title)
+        if match:
+            sid, title = match["id"], ""
+    if sid:
+        if not store.subject(sid):
+            raise HTTPException(400, "Nie ma takiego przedmiotu")
+        kind = item.get("kind") or DEFAULT_FORM
+        if not store.has_form(sid, kind):
+            raise HTTPException(400, "Ten przedmiot nie ma takiej formy zajęć")
+    else:
+        if not title:
+            raise HTTPException(400, "Wpisz przedmiot albo nazwę")
+        kind = DEFAULT_FORM
+    if not item.get("start") or not item.get("end"):
+        raise HTTPException(400, "Podaj godziny od–do")
+    _check_times(item["start"], item["end"])
+    repeat = item.get("repeat") if item.get("repeat") in REPEATS else "weekly"
+    day = schedule.parse_date(item.get("date"))
+    if repeat in ("once", "every_n", "monthly") and not day:
+        raise HTTPException(400, "Podaj datę")
+    dates = sorted({d for d in (item.get("dates") or []) if schedule.parse_date(d)})
+    if repeat == "dates" and not dates:
+        raise HTTPException(400, "Wybierz przynajmniej jeden dzień")
     try:
-        schedule.parse_hm(item["start"])
-        schedule.parse_hm(item["end"])
-    except (KeyError, ValueError):
-        raise HTTPException(400, "Godziny w formacie GG:MM") from None
+        every = min(52, max(1, int(item.get("every") or 2)))
+        weekday = day.weekday() if day else int(item.get("weekday", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Niepoprawne dane") from None
+    until = item.get("until") if schedule.parse_date(item.get("until")) else ""
     clean = {
         "id": item.get("id") or new_id(),
-        "subject": item["subject"], "kind": item["kind"], "weekday": int(item["weekday"]),
-        "start": item["start"], "end": item["end"], "room": item.get("room", ""),
-        "weeks": item.get("weeks", "all") if item.get("weeks") in ("all", "odd", "even") else "all",
+        "subject": sid, "title": title, "kind": kind, "weekday": weekday,
+        "date": day.isoformat() if day else "", "start": item["start"], "end": item["end"],
+        "room": (item.get("room") or "").strip(), "notes": (item.get("notes") or "").strip(),
+        "repeat": repeat, "every": every, "dates": dates, "until": until,
     }
+    if not item.get("id"):
+        clean["skip"] = []
     out = _upsert("schedule", clean)
-    workspace.ensure_class(store, clean["subject"], clean["kind"])
+    if sid:
+        workspace.ensure_class(store, sid, kind)
+    return out
+
+
+@app.post("/api/schedule/{eid}/skip")
+def skip_schedule_day(eid: str, item: dict = Body(...)):
+    """Odwołuje pojedyncze zajęcia z serii (np. „w ten czwartek nie ma”)."""
+    day = schedule.parse_date(item.get("date"))
+    if not day:
+        raise HTTPException(400, "Podaj datę")
+
+    def fn(d):
+        for e in d["schedule"]:
+            if e["id"] == eid:
+                e["skip"] = sorted(set(e.get("skip") or []) | {day.isoformat()})
+                return e
+        return None
+
+    out = get_store().update(fn)
+    if not out:
+        raise HTTPException(404)
+    schedule_rebuild()
     return out
 
 
@@ -243,13 +395,25 @@ def delete_schedule(eid: str):
 
 @app.post("/api/events")
 def save_event(item: dict = Body(...)):
+    store = get_store()
     if not schedule.parse_date(item.get("date")):
         raise HTTPException(400, "Podaj datę")
+    sid = item.get("subject") or ""
+    title = (item.get("title") or "").strip()
+    if not sid and title:
+        match = _find_subject_by_name(store, title)
+        if match:
+            sid, title = match["id"], ""
+    if sid and not store.subject(sid):
+        raise HTTPException(400, "Nie ma takiego przedmiotu")
+    if not sid and not title:
+        raise HTTPException(400, "Wpisz przedmiot albo nazwę")
+    _check_times(item.get("time"), item.get("end"))
     clean = {
-        "id": item.get("id") or new_id(), "subject": item.get("subject", ""),
+        "id": item.get("id") or new_id(), "subject": sid,
         "kind": item.get("kind") if item.get("kind") in EVENT_KINDS else "inne",
-        "date": item["date"], "time": item.get("time", ""), "title": item.get("title", ""),
-        "notes": item.get("notes", ""),
+        "date": item["date"], "time": item.get("time", ""), "end": item.get("end", ""),
+        "room": (item.get("room") or "").strip(), "title": title, "notes": item.get("notes", ""),
     }
     return _upsert("events", clean)
 
@@ -259,6 +423,23 @@ def delete_event(eid: str):
     get_store().update(lambda d: d.__setitem__("events", [e for e in d["events"] if e["id"] != eid]))
     schedule_rebuild()
     return {"ok": True}
+
+
+@app.get("/api/week")
+def week(start: str):
+    """Tydzień (7 dni od podanej daty): zajęcia, terminy, święta i dni wolne."""
+    first = schedule.parse_date(start)
+    if not first:
+        raise HTTPException(400, "Podaj datę początku tygodnia")
+    last = first + timedelta(days=6)
+    data = get_store().snapshot()
+    hol = holidays.holidays_between(first, last) if data["settings"].get("polish_holidays", True) else []
+    return {
+        "start": first.isoformat(),
+        "items": schedule.occurrences(first, last, data),
+        "holidays": hol,
+        "days_off": [x for x in data["days_off"] if first.isoformat() <= x.get("date", "") <= last.isoformat()],
+    }
 
 
 @app.post("/api/semester")
@@ -443,7 +624,7 @@ def engine_download(item: dict = Body(...)):
 
 @app.post("/api/claude/terminal")
 def claude_terminal(item: dict = Body(...)):
-    if item.get("kind") not in KINDS or not get_store().subject(item.get("subject", "")):
+    if not get_store().has_form(item.get("subject", ""), item.get("kind", "")):
         raise HTTPException(400)
     try:
         return claude_tools.open_terminal(item["subject"], item["kind"])
@@ -463,7 +644,7 @@ def claude_remote():
 def claude_lesson(item: dict = Body(...)):
     store = get_store()
     sid, kind = item.get("subject", ""), item.get("kind", "")
-    if kind not in KINDS or not store.subject(sid):
+    if not store.has_form(sid, kind):
         raise HTTPException(400)
     transcripts = item.get("transcripts") or []
     if not transcripts:
@@ -519,7 +700,7 @@ def open_folder(item: dict = Body(default={})):
 def class_info(sid: str, kind: str):
     """Lekcje, materiały i zajęcia wg dat dla widoku przedmiotu w aplikacji."""
     store = get_store()
-    if not store.subject(sid) or kind not in KINDS:
+    if not store.has_form(sid, kind):
         raise HTTPException(404, "Nie ma takich zajęć")
     data = store.snapshot()
     info = site.class_data(store, data, sid, kind)

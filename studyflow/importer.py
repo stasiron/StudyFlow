@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import media, schedule, timestamps
-from .store import DROP_DIR, INBOX_DIR, KINDS, Store, get_store, new_id
+from .store import DROP_DIR, INBOX_DIR, Store, get_store, new_id
 
 log = logging.getLogger("studyflow.import")
 
@@ -94,7 +94,7 @@ def assign(rid: str, subject_id: str, kind: str, start: datetime | None = None,
 
     store = store or get_store()
     rec = store.recording(rid)
-    if not rec or kind not in KINDS or not store.subject(subject_id):
+    if not rec or not store.has_form(subject_id, kind):
         return None
     if start is None and rec.get("start"):
         start = datetime.fromisoformat(rec["start"])

@@ -17,7 +17,7 @@ from typing import Any, Callable
 from . import engine
 from .config import LOCAL_DIR, MODELS_DIR
 from .media import NO_WINDOW
-from .store import KINDS, get_store, new_id
+from .store import get_store, new_id
 
 log = logging.getLogger("studyflow.jobs")
 
@@ -146,7 +146,7 @@ def enqueue_transcription(rid: str) -> Job | None:
             if j.kind == "transcribe" and j.meta.get("recording") == rid and j.status in ("queued", "running"):
                 return j
     subj = store.subject(rec["subject"]) or {"name": rec["subject"]}
-    title = f"Transkrypcja: {subj['name']} – {KINDS.get(rec['kind'], rec['kind'])} ({(rec.get('start') or '')[:16].replace('T', ' ')})"
+    title = f"Transkrypcja: {subj['name']} – {get_store().form_name(rec['subject'], rec['kind'])} ({(rec.get('start') or '')[:16].replace('T', ' ')})"
     job = _register(Job("transcribe", title, {"recording": rid}))
     store.update_recording(rid, status="queued", error=None)
     _tq.put(job.id)
@@ -209,9 +209,10 @@ def _transcribe(job: Job):
     start = datetime.fromisoformat(rec["start"])
     name = f"{start:%Y-%m-%d_%H%M}_{rec['kind']}"
     outdir = store.class_dir(rec["subject"], rec["kind"]) / "transkrypcje"
-    title = f"{subj['name']} — {KINDS[rec['kind']]}, {start:%d.%m.%Y %H:%M}"
+    form = store.form_name(rec["subject"], rec["kind"])
+    title = f"{subj['name']} — {form}, {start:%d.%m.%Y %H:%M}"
     glossary = " ".join((subj.get("glossary") or "").split())
-    prompt = f"{subj['name']} {KINDS[rec['kind']].lower()}. {glossary}".strip()[:600]
+    prompt = f"{subj['name']} {form.lower()}. {glossary}".strip()[:600]
 
     cmd = engine.worker_cmd(
         "transcribe", "--input", str(store.root / rec["file"]), "--outdir", str(outdir),

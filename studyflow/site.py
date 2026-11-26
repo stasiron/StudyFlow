@@ -18,7 +18,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from . import schedule
 from .config import PACKAGE_DIR
-from .store import EVENT_KINDS, KINDS, SUBJECTS_DIR, Store, get_store
+from .store import EVENT_KINDS, LEGACY_FORMS, SUBJECTS_DIR, Store, get_store
 
 log = logging.getLogger("studyflow.site")
 
@@ -42,7 +42,32 @@ def pl_date(d: date | str | None) -> str:
 
 
 env.filters["pl_date"] = pl_date
-env.globals["KINDS"] = KINDS
+_form_names: dict[tuple[str, str], str] = {}
+
+
+def form_name(sid: str, kind: str) -> str:
+    return _form_names.get((sid, kind)) or LEGACY_FORMS.get(kind, kind)
+
+
+def repeat_label(e: dict) -> str:
+    rep = schedule.repeat_of(e)
+    if rep == "odd":
+        return "tyg. nieparzyste"
+    if rep == "even":
+        return "tyg. parzyste"
+    if rep == "every_n":
+        return f"co {e.get('every', 2)} tyg."
+    if rep == "monthly":
+        return "raz w miesiącu"
+    if rep == "once":
+        return "jednorazowo"
+    if rep == "dates":
+        return "wybrane dni"
+    return ""
+
+
+env.globals["form_name"] = form_name
+env.filters["repeat_label"] = repeat_label
 env.globals["EVENT_KINDS"] = EVENT_KINDS
 
 _TITLE = re.compile(r"<title>(.*?)</title>", re.I | re.S)
@@ -123,18 +148,23 @@ def rebuild(store: Store | None = None) -> None:
         subjects = data["subjects"]
         upcoming = schedule.upcoming_events(data, today)
         subj_by_id = {s["id"]: s for s in subjects}
+        _form_names.clear()
+        for s in subjects:
+            for f in s.get("forms") or []:
+                _form_names[(s["id"], f["id"])] = f["name"]
         today_classes = [
-            {**e, "subject_name": subj_by_id.get(e["subject"], {}).get("name", e["subject"])}
-            for e in schedule.classes_on(today, data)
+            {**e, "subject_name": subj_by_id[e["subject"]]["name"]}
+            for e in schedule.classes_on(today, data) if e.get("subject") in subj_by_id
         ]
+        upcoming = [e for e in upcoming if e.get("subject") in subj_by_id]
 
         tiles = []
         recent: list[dict] = []
         for s in subjects:
             kinds = []
-            for k in KINDS:
+            for k in [f["id"] for f in s.get("forms") or []]:
                 folder = store.class_dir(s["id"], k)
-                in_plan = any(e["subject"] == s["id"] and e["kind"] == k for e in data["schedule"])
+                in_plan = any(e.get("subject") == s["id"] and e["kind"] == k for e in data["schedule"])
                 if not folder.exists() and not in_plan:
                     continue
                 cd = class_data(store, data, s["id"], k)
@@ -142,20 +172,20 @@ def rebuild(store: Store | None = None) -> None:
                               "recordings": sum(len(v["recordings"]) for _, v in cd["days"])})
                 for les in cd["lessons"]:
                     recent.append({**les, "href": f"{SUBJECTS_DIR}/{s['id']}/{k}/lessons/{les['file']}",
-                                   "subject": s["name"], "kind": k})
+                                   "subject": s["name"], "subject_id": s["id"], "kind": k})
                 _write(store.class_dir(s["id"], k) / "index.html", "class.html",
                        subject=s, kind=k, cd=cd, root="../../../",
-                       events=[e for e in data["events"] if e["subject"] == s["id"]],
-                       plan=[e for e in data["schedule"] if e["subject"] == s["id"] and e["kind"] == k],
+                       events=[e for e in data["events"] if e.get("subject") == s["id"]],
+                       plan=[e for e in data["schedule"] if e.get("subject") == s["id"] and e["kind"] == k],
                        weekdays=WEEKDAYS)
-            s_events = sorted((e for e in data["events"] if e["subject"] == s["id"]),
+            s_events = sorted((e for e in data["events"] if e.get("subject") == s["id"]),
                               key=lambda e: (e["date"], e.get("time", "")))
             _write(store.subject_dir(s["id"]) / "index.html", "subject.html",
                    subject=s, kinds=kinds, events=s_events, today=today.isoformat(), root="../../",
-                   plan=sorted((e for e in data["schedule"] if e["subject"] == s["id"]),
+                   plan=sorted((e for e in data["schedule"] if e.get("subject") == s["id"]),
                                key=lambda e: (e["weekday"], e["start"])), weekdays=WEEKDAYS)
             tiles.append({"subject": s, "kinds": kinds,
-                          "next_event": next((e for e in upcoming if e["subject"] == s["id"]), None)})
+                          "next_event": next((e for e in upcoming if e.get("subject") == s["id"]), None)})
 
         recent.sort(key=lambda x: x["mtime"], reverse=True)
         _write(store.root / "index.html", "index.html", tiles=tiles, upcoming=upcoming,

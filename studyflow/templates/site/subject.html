@@ -8,7 +8,7 @@
 <div class="grid">
 {% for k in kinds %}
   <a class="card" href="{{ k.kind }}/index.html" style="display:block">
-    <h3>{{ KINDS[k.kind] }}</h3>
+    <h3>{{ form_name(subject.id, k.kind) }}</h3>
     <div class="muted">{{ k.lessons }} lekcji · {{ k.recordings }} nagrań</div>
   </a>
 {% else %}
@@ -38,8 +38,8 @@
   {% if plan %}
     <ul class="list">
     {% for p in plan %}
-      <li><span class="when">{{ weekdays[p.weekday][:3] }} {{ p.start }}</span> {{ KINDS[p.kind] }}
-        {% if p.weeks == 'odd' %}<span class="pill">tyg. nieparzyste</span>{% elif p.weeks == 'even' %}<span class="pill">tyg. parzyste</span>{% endif %}
+      <li><span class="when">{{ weekdays[p.weekday][:3] }} {{ p.start }}</span> {{ form_name(subject.id, p.kind) }}
+        {% if p | repeat_label %}<span class="pill">{{ p | repeat_label }}</span>{% endif %}
         {% if p.room %}<span class="pill">{{ p.room }}</span>{% endif %}</li>
     {% endfor %}
     </ul>

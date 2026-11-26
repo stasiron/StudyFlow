@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path
 
 from .config import PACKAGE_DIR
-from .store import KINDS, LANGS, SUBJECTS_DIR, TERMINOLOGY, Store
+from .store import LANGS, SUBJECTS_DIR, TERMINOLOGY, Store
 
 CLASS_SUBDIRS = ("nagrania", "transkrypcje", "lessons", "reference", "learning-records", "assets")
 SKILL_NAME = "studyflow-teach"
@@ -39,9 +39,9 @@ def ensure_root(store: Store) -> None:
         encoding="utf-8",
     )
     for subj in store.snapshot()["subjects"]:
-        for kind in KINDS:
-            if store.class_dir(subj["id"], kind).exists():
-                ensure_class(store, subj["id"], kind)
+        for f in subj.get("forms") or []:
+            if store.class_dir(subj["id"], f["id"]).exists():
+                ensure_class(store, subj["id"], f["id"])
 
 
 def ensure_class(store: Store, subject_id: str, kind: str) -> Path:
@@ -53,7 +53,7 @@ def ensure_class(store: Store, subject_id: str, kind: str) -> Path:
     (folder / "CLAUDE.md").write_text(
         CLASS_CLAUDE.format(
             subject=subj["name"],
-            kind=KINDS[kind],
+            kind=store.form_name(subject_id, kind),
             cls=LANGS.get(lang["class_language"], lang["class_language"]),
             study=LANGS.get(lang["study_language"], lang["study_language"]),
             term=TERMINOLOGY.get(lang["terminology"], lang["terminology"]),

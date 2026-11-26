@@ -12,7 +12,7 @@
       <ul class="list">
       {% for c in today_classes %}
         <li><span class="when">{{ c.start }}–{{ c.end }}</span>
-          <a href="przedmioty/{{ c.subject }}/{{ c.kind }}/index.html">{{ c.subject_name }} — {{ KINDS[c.kind] }}</a>
+          <a href="przedmioty/{{ c.subject }}/{{ c.kind }}/index.html">{{ c.subject_name }} — {{ form_name(c.subject, c.kind) }}</a>
           {% if c.room %}<span class="pill">{{ c.room }}</span>{% endif %}</li>
       {% endfor %}
       </ul>
@@ -45,7 +45,7 @@
     {% if t.next_event %}<div class="muted" style="font-size:14px">{{ EVENT_KINDS.get(t.next_event.kind) }}: {{ t.next_event.date[8:10] }}.{{ t.next_event.date[5:7] }}</div>{% endif %}
     <div class="kinds">
     {% for k in t.kinds %}
-      <a class="chip" href="przedmioty/{{ t.subject.id }}/{{ k.kind }}/index.html">{{ KINDS[k.kind] }} <span class="n">{{ k.lessons }}</span></a>
+      <a class="chip" href="przedmioty/{{ t.subject.id }}/{{ k.kind }}/index.html">{{ form_name(t.subject.id, k.kind) }} <span class="n">{{ k.lessons }}</span></a>
     {% else %}<span class="empty">Brak zajęć w planie</span>
     {% endfor %}
     </div>
@@ -62,7 +62,7 @@
   <ul class="list">
   {% for l in recent %}
     <li><span class="when">{{ l.source_date[8:10] }}.{{ l.source_date[5:7] }}</span>
-      <a href="{{ l.href }}">{{ l.title }}</a> <span class="pill">{{ l.subject }} · {{ KINDS[l.kind] }}</span></li>
+      <a href="{{ l.href }}">{{ l.title }}</a> <span class="pill">{{ l.subject }} · {{ form_name(l.subject_id, l.kind) }}</span></li>
   {% endfor %}
   </ul>
 {% else %}<p class="empty">Lekcje pojawią się tutaj po pierwszej transkrypcji i kliknięciu „Claude: lekcje”.</p>{% endif %}

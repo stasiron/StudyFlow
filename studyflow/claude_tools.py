@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import jobs
 from .media import NO_WINDOW
-from .store import KINDS, LANGS, TERMINOLOGY, get_store
+from .store import LANGS, TERMINOLOGY, get_store
 from .workspace import SKILL_NAME, ensure_class, skill_path
 
 LESSON_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Skill"
@@ -82,7 +82,7 @@ def _sh(s: str) -> str:
 
 def class_title(subject_id: str, kind: str) -> str:
     subj = get_store().subject(subject_id) or {"name": subject_id}
-    return f"{subj['name']} - {KINDS.get(kind, kind)}"  # zwykły myślnik: bezpieczny w cmd.exe
+    return f"{subj['name']} - {get_store().form_name(subject_id, kind)}"  # zwykły myślnik: bezpieczny w cmd.exe
 
 
 def open_terminal(subject_id: str, kind: str) -> dict:
@@ -107,7 +107,7 @@ def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str
     folder = store.class_dir(subject_id, kind)
     tlist = "\n".join(f"- {store.root / t}" for t in transcripts) or "- (najnowsze w folderze transkrypcje/)"
     return (
-        f"/{SKILL_NAME} Przygotuj lekcje z zajęć: {subj['name']} – {KINDS[kind]}.\n\n"
+        f"/{SKILL_NAME} Przygotuj lekcje z zajęć: {subj['name']} – {get_store().form_name(subject_id, kind)}.\n\n"
         f"Przestrzeń nauki (pracuj tylko w niej): {folder}\n"
         f"Instrukcje skilla (gdyby polecenie /{SKILL_NAME} nie zadziałało, przeczytaj ten plik): {skill_path(store)}\n"
         f"Transkrypcje do opracowania:\n{tlist}\n\n"

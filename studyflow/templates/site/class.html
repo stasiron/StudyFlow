@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}{{ subject.name }} — {{ KINDS[kind] }}{% endblock %}
+{% block title %}{{ subject.name }} — {{ form_name(subject.id, kind) }}{% endblock %}
 {% block body %}
-<div class="crumbs"><a href="{{ root }}index.html">Nauka</a> › <a href="../index.html">{{ subject.name }}</a> › {{ KINDS[kind] }}</div>
-<h1>{{ subject.name }} — {{ KINDS[kind] }}</h1>
+<div class="crumbs"><a href="{{ root }}index.html">Nauka</a> › <a href="../index.html">{{ subject.name }}</a> › {{ form_name(subject.id, kind) }}</div>
+<h1>{{ subject.name }} — {{ form_name(subject.id, kind) }}</h1>
 <p class="sub">{{ cd.lessons|length }} lekcji · {{ cd.refs|length }} materiałów
 {% for p in plan %} · {{ weekdays[p.weekday] }} {{ p.start }}–{{ p.end }}{% endfor %}</p>
 
