@@ -96,6 +96,16 @@ Nauka/
     CLAUDE.md  MISSION.md  NOTES.md  index.html
 ```
 
+## Gdy aplikacja się nie uruchamia
+
+- Komunikat **„Python Launcher is sorry to say… No Python at …”** oznacza, że zniknął Python, na którym
+  stoi środowisko aplikacji (np. po czyszczeniu `uv` albo gdy instalację robił program działający
+  w piaskownicy). Uruchom ponownie **`Zainstaluj.bat`** — odtworzy środowisko; Twoje dane i kopie zostają.
+- Instaluj i uruchamiaj StudyFlow zwykłym dwuklikiem w Eksploratorze. Aplikacje ze Sklepu Microsoft
+  (np. Claude dla Windows) zapisują AppData do swojej prywatnej piaskownicy — Python, silnik i ustawienia
+  zainstalowane z ich wnętrza nie są widoczne dla skrótu na pulpicie.
+- Szczegóły błędu są w logu: `%LOCALAPPDATA%\StudyFlow\studyflow.log`.
+
 ## Dla programistów
 
 ```powershell
