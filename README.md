@@ -10,8 +10,8 @@ wykład / ćwiczenia / laboratorium → daty, kolokwia, lekcje**. Rozmowy z Clau
 1. Pobierz i rozpakuj StudyFlow (albo `git clone`).
 2. Kliknij dwukrotnie **`Zainstaluj.bat`**. Zainstaluje się `uv`, Python i aplikacja (bez uprawnień administratora),
    a na pulpicie pojawi się skrót **StudyFlow**.
-3. Uruchom StudyFlow skrótem — panel otworzy się w przeglądarce (`http://127.0.0.1:8765`).
-4. **Ustawienia → Silnik transkrypcji**: zainstaluj silnik (karta NVIDIA = szybko, sam procesor = wolniej)
+3. Uruchom StudyFlow skrótem z pulpitu — najpierw wybierasz projekt, potem otwiera się jego okno. Wszystko działa lokalnie na Twoim komputerze (nic nie jest wystawiane do internetu). Gdyby okno nie działało, `StudyFlow.bat --browser` otworzy ten sam panel w przeglądarce; log jest w `%LOCALAPPDATA%\StudyFlow\studyflow.log`.
+4. **Ustawienia → Rozpoznawanie mowy**: zainstaluj silnik (karta NVIDIA = szybko, sam procesor = wolniej)
    i pobierz model. Aplikacja przychodzi bez modelu — pobierasz tylko to, czego chcesz używać:
 
    | model | kiedy |
@@ -27,12 +27,13 @@ wykład / ćwiczenia / laboratorium → daty, kolokwia, lekcje**. Rozmowy z Clau
 ## Codzienne użycie
 
 1. **Plan zajęć** (raz na semestr): przedmioty, godziny, tygodnie parzyste/nieparzyste, dni wolne, kolokwia.
+   Polskie święta (1 i 11 listopada, Wigilia, Wielkanoc, Boże Ciało…) są dniami wolnymi automatycznie — można to wyłączyć.
 2. **Nagrania**: przeciągnij pliki do panelu albo kliknij **„Odbieram nagrania”** i wyślij je z telefonu przez
    LocalSend — każdy nowy plik audio w folderze odbioru (domyślnie *Pobrane*) zostanie zaimportowany.
    Możesz też w LocalSend ustawić folder zapisu na `…\Nauka\_wrzuc_nagrania` — wtedy import działa zawsze.
    Godzinę nagrania StudyFlow bierze z nazwy pliku, metadanych albo daty pliku i dopasowuje do planu
    (także fragmenty i nagrania włączone trochę wcześniej). Jeśli nie pasuje — wybierasz ręcznie.
-3. Transkrypcja rusza sama (kolejka, postęp w prawym dolnym rogu).
+3. Transkrypcja rusza sama (kolejka, postęp na pasku bocznym).
 4. **Nauka**:
    - **„Claude: lekcje”** — Claude w tle robi lekcje z nowych transkrypcji;
    - **„Nauka”** — otwiera rozmowę z Claude w folderze zajęć (z włączonym Remote Control — ta sama rozmowa
@@ -41,6 +42,32 @@ wykład / ćwiczenia / laboratorium → daty, kolokwia, lekcje**. Rozmowy z Clau
      dowolnie wiele nowych rozmów. Komputer musi być włączony, a okno konsoli otwarte.
 5. **Strona nauki** (przycisk u góry) — wszystko podlinkowane: dziś, terminy, przedmioty, lekcje wg dat.
    To zwykłe pliki HTML w folderze danych — działają też po otwarciu z dysku.
+
+## Projekty
+
+Każdy projekt to niezależny folder nauki — własny plan, przedmioty, nagrania, lekcje i ustawienia języka.
+Np. osobny projekt na każdy semestr, kierunek albo dla innej osoby na tym samym komputerze.
+
+- Skrót **StudyFlow** otwiera listę projektów: *Nowy projekt*, *Otwórz istniejący folder…*.
+- Każdy projekt działa we **własnym oknie** — możesz mieć otwartych kilka naraz.
+- Menu ⋯ przy projekcie → **Skrót na pulpicie** — skrót, który od razu otwiera ten projekt.
+- W oknie projektu przycisk **Zmień** (pasek boczny, u góry) otwiera listę projektów.
+- Transkrypcje z kilku projektów i tak idą po kolei (jedna karta graficzna).
+
+## Kopie zapasowe i aktualizacje
+
+StudyFlow sam robi kopię projektu (ZIP):
+- przy pierwszym uruchomieniu **nowej wersji** — zanim cokolwiek zmieni w plikach,
+- **raz dziennie**,
+- ręcznie: Ustawienia → Kopie zapasowe → *Zrób kopię teraz*.
+
+Kopie leżą w %APPDATA%\StudyFlow\kopie\<projekt> (można wskazać inny folder, np. OneDrive) — **poza folderem
+aplikacji i poza folderem projektu**, więc aktualizacja ani reinstalacja StudyFlow ich nie usunie. Zostaje 30 najnowszych.
+W kopii są plan, transkrypcje, lekcje i ustawienia; nagrania audio tylko po włączeniu tej opcji (dużo miejsca).
+Przywracanie: Ustawienia → Kopie zapasowe → *Przywróć* (najpierw zawsze robi kopię obecnego stanu).
+
+**Aktualizacja**: podmień folder aplikacji na nowy (albo git pull) i uruchom Zainstaluj.bat.
+Twoje dane są w folderach projektów, a ustawienia w %APPDATA%\StudyFlow — aktualizacja ich nie dotyka.
 
 ## Język
 
@@ -52,9 +79,11 @@ Przykład: studia po angielsku, nauka po polsku z polskimi terminami — albo ws
 
 | co | gdzie |
 |---|---|
-| Twoje dane (plan, nagrania, transkrypcje, lekcje) | `Dokumenty\Nauka` (zmienisz w Ustawieniach) |
+| Twoje dane (plan, nagrania, transkrypcje, lekcje) | folder projektu, domyślnie `Dokumenty\Nauka` |
+| Kopie zapasowe | `%APPDATA%\StudyFlow\kopie` |
 | Silnik transkrypcji i modele | `%LOCALAPPDATA%\StudyFlow` |
-| Ustawienia komputera (folder danych, token HF) | `%APPDATA%\StudyFlow\config.json` |
+| Lista projektów, token HF | `%APPDATA%\StudyFlow\config.json` |
+| Log aplikacji | `%LOCALAPPDATA%\StudyFlow\studyflow.log` |
 
 Struktura folderu danych:
 ```

@@ -50,6 +50,8 @@ DEFAULT_DATA: dict[str, Any] = {
         "receive_minutes": 30,
         "keep_originals": True,       # kopiuj zamiast przenosić
         "match_tolerance_min": 15,
+        "polish_holidays": True,      # polskie święta = dni bez zajęć
+        "backup_recordings": False,   # kopie zapasowe także z nagraniami (dużo miejsca)
         "engine": {
             "model": "large-v3",
             "device": "auto",         # auto | cuda | cpu

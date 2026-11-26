@@ -5,7 +5,7 @@ import logging
 import shutil
 import threading
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +14,9 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import __version__, claude_tools, engine, importer, jobs, schedule, site, workspace
-from .config import PACKAGE_DIR, load_config, save_config
-from .store import (EVENT_KINDS, INBOX_DIR, KINDS, LANGS, PALETTE, TERMINOLOGY, get_store,
+from . import __version__, backup, claude_tools, engine, holidays, importer, jobs, schedule, site, workspace
+from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
+from .store import (EVENT_KINDS, INBOX_DIR, KINDS, LANGS, PALETTE, SUBJECTS_DIR, TERMINOLOGY, get_store,
                     new_id, reset_store, slugify)
 
 log = logging.getLogger("studyflow")
@@ -24,6 +24,8 @@ log = logging.getLogger("studyflow")
 
 def _startup():
     store = get_store()
+    backup.on_startup(store)  # kopia zanim nowa wersja cokolwiek zmieni w plikach projektu
+    _daily_backup.start()
     workspace.ensure_root(store)
     site.rebuild(store)
     jobs.start_workers()
@@ -32,6 +34,7 @@ def _startup():
     threading.Thread(target=engine.refresh_status, daemon=True).start()
 
 
+_daily_backup = backup.DailyBackup(get_store)
 _rebuild_timer: threading.Timer | None = None
 _rebuild_lock = threading.Lock()
 
@@ -110,11 +113,13 @@ def state() -> dict[str, Any]:
         "version": __version__,
         "data": data,
         "config": load_config().public(),
+        "project": active_project(),
         "data_dir": str(store.root),
         "jobs": jobs.list_jobs(),
         "receive": importer.watcher.receive_status(),
         "today": today.isoformat(),
         "today_classes": schedule.classes_on(today, data),
+        "holidays": _holidays_for(data, today) if data["settings"].get("polish_holidays", True) else [],
         "kinds": KINDS,
         "event_kinds": EVENT_KINDS,
         "langs": LANGS,
@@ -123,6 +128,13 @@ def state() -> dict[str, Any]:
         "drop_folder": str(store.root / "_wrzuc_nagrania"),
         "receive_folder": str(store.receive_folder()),
     }
+
+
+def _holidays_for(data: dict, today: date) -> list[dict]:
+    sem = data.get("semester", {})
+    start = min(filter(None, [schedule.parse_date(sem.get("start")), today - timedelta(days=60)]))
+    end = max(filter(None, [schedule.parse_date(sem.get("end")), today + timedelta(days=400)]))
+    return holidays.holidays_between(start, end)
 
 
 @app.get("/api/status/engine")
@@ -262,7 +274,8 @@ def save_settings(item: dict = Body(...)):
     def fn(d):
         st = d["settings"]
         for k in ("study_language", "terminology", "class_language", "auto_transcribe", "receive_folder",
-                  "receive_minutes", "keep_originals", "match_tolerance_min"):
+                  "receive_minutes", "keep_originals", "match_tolerance_min", "polish_holidays",
+                  "backup_recordings"):
             if k in item:
                 st[k] = item[k]
         if isinstance(item.get("engine"), dict):
@@ -278,12 +291,23 @@ def save_app_config(item: dict = Body(...)):
     cfg = load_config()
     if "hf_token" in item:
         cfg.hf_token = (item.get("hf_token") or "").strip()
+    proj = active_project()
     if item.get("data_dir"):
         new = Path(item["data_dir"]).expanduser()
         if not new.is_absolute():
             raise HTTPException(400, "Podaj pełną ścieżkę folderu")
         new.mkdir(parents=True, exist_ok=True)
-        cfg.data_dir = str(new)
+        if proj:
+            proj["path"] = str(new)
+        else:
+            cfg.data_dir = str(new)
+    if proj and (item.get("project_name") or "").strip():
+        proj["name"] = item["project_name"].strip()
+    if "backup_dir" in item:
+        bd = (item.get("backup_dir") or "").strip()
+        if bd and not Path(bd).expanduser().is_absolute():
+            raise HTTPException(400, "Podaj pełną ścieżkę folderu na kopie")
+        cfg.backup_dir = bd
     save_config(cfg)
     reset_store()
     store = get_store()
@@ -474,6 +498,8 @@ def open_folder(item: dict = Body(default={})):
         target = store.root / INBOX_DIR
     elif item.get("which") == "drop":
         target = store.root / "_wrzuc_nagrania"
+    elif item.get("which") == "backups":
+        target = backup.folder()
     target.mkdir(parents=True, exist_ok=True)
     if sys.platform == "win32":
         os.startfile(target)  # noqa: S606
@@ -482,6 +508,86 @@ def open_folder(item: dict = Body(default={})):
     else:
         subprocess.Popen(["xdg-open", str(target)])
     return {"ok": True, "path": str(target)}
+
+
+@app.get("/api/class/{sid}/{kind}")
+def class_info(sid: str, kind: str):
+    """Lekcje, materiały i zajęcia wg dat dla widoku przedmiotu w aplikacji."""
+    store = get_store()
+    if not store.subject(sid) or kind not in KINDS:
+        raise HTTPException(404, "Nie ma takich zajęć")
+    data = store.snapshot()
+    info = site.class_data(store, data, sid, kind)
+    base = f"{SUBJECTS_DIR}/{sid}/{kind}"
+
+    def page(p: dict, folder: str) -> dict:
+        return {"title": p["title"], "file": p["file"], "date": p["source_date"], "path": f"{base}/{folder}/{p['file']}"}
+
+    days = []
+    for d, v in info["days"]:
+        days.append({
+            "date": d,
+            "recordings": [{k: r.get(k) for k in ("id", "start", "duration", "status", "error", "speakers", "lessons_made",
+                                                  "original_name", "start_source")}
+                           | ({"transcript_path": f"{base}/{r['transcript_html']}"} if r.get("transcript_html") else {})
+                           for r in v["recordings"]],
+            "lessons": [page(p, "lessons") for p in v["lessons"]],
+        })
+    return {
+        "lessons": [page(p, "lessons") for p in info["lessons"]],
+        "refs": [page(p, "reference") for p in info["refs"]],
+        "days": days,
+        "has_mission": info["has_mission"],
+        "page": f"{base}/index.html" if (store.class_dir(sid, kind) / "index.html").exists() else None,
+    }
+
+
+# ------------------------------------------------------------------ kopie zapasowe
+
+@app.get("/api/backups")
+def backups_list():
+    return {"items": backup.list_backups(), "folder": str(backup.folder()), "root": str(backup_root())}
+
+
+@app.post("/api/backups")
+def backups_make():
+    return backup.make_backup(get_store(), "reczna")
+
+
+@app.post("/api/backups/restore")
+def backups_restore(item: dict = Body(...)):
+    if any(j["status"] in ("queued", "running") for j in jobs.list_jobs()):
+        raise HTTPException(409, "Poczekaj, aż skończą się transkrypcje i lekcje w toku.")
+    try:
+        out = backup.restore(get_store(), item.get("name", ""))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e)) from e
+    store = get_store()
+    workspace.ensure_root(store)
+    site.rebuild(store)
+    return out
+
+
+# ------------------------------------------------------------------ projekty i okno
+
+@app.post("/api/launcher")
+def open_launcher():
+    """Otwiera okno wyboru projektów (osobny proces)."""
+    from .__main__ import spawn  # noqa: PLC0415
+    spawn([])
+    return {"ok": True}
+
+
+window_hooks: dict[str, Any] = {}
+
+
+@app.post("/api/window/focus")
+def window_focus():
+    """Druga próba uruchomienia aplikacji pokazuje istniejące okno."""
+    fn = window_hooks.get("focus")
+    if fn:
+        fn()
+    return {"ok": bool(fn)}
 
 
 @app.exception_handler(Exception)

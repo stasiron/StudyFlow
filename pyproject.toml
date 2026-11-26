@@ -1,6 +1,6 @@
 [project]
 name = "studyflow"
-version = "0.1.0"
+version = "0.2.0"
 description = "Nagrania zajęć → transkrypcja WhisperX → lekcje z Claude → strona nauki"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
@@ -11,6 +11,7 @@ dependencies = [
     "python-multipart>=0.0.12",
     "imageio-ffmpeg>=0.5",
     "uv>=0.5",
+    "pywebview>=5.3",
 ]
 
 [dependency-groups]

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>StudyFlow</title>
+<style>
+:root {
+  --bg: #f6f5f1; --surface: #fff; --surface-2: #faf9f6; --ink: #1e2026; --muted: #6e717a; --faint: #a3a5ab;
+  --line: #e6e3db; --line-2: #efede7; --accent: #4f5fe0; --accent-ink: #fff; --accent-soft: #eceefd; --bad: #b3362b; --ok: #2f8558; --ok-soft: #e4f3ea;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #17181c; --surface: #1f2126; --surface-2: #24262c; --ink: #ececef; --muted: #9a9ea8; --faint: #6c7079; --line: #2c2f36; --line-2: #25272d;
+    --accent: #8f9bff; --accent-ink: #11131c; --accent-soft: #252a48; --bad: #ff8a80; --ok: #6fcf9f; --ok-soft: #1c3127; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14.5px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 640px; margin: 0 auto; padding: 40px 28px 32px; display: flex; flex-direction: column; min-height: 100%; }
+.brand { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
+.brand img { width: 48px; height: 48px; border-radius: 13px; }
+.brand h1 { margin: 0; font: 650 24px/1.15 var(--display); letter-spacing: -.02em; }
+.brand p { margin: 2px 0 0; color: var(--muted); }
+h2 { font: 650 12.5px/1 var(--font); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+.list { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.proj { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-top: 1px solid var(--line-2); cursor: pointer; transition: background .1s; position: relative; }
+.proj:first-child { border-top: 0; }
+.proj:hover { background: var(--surface-2); }
+.proj .badge { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; color: #fff; font: 650 18px/1 var(--display); flex: none; }
+.proj .t { font-weight: 600; font-size: 15px; }
+.proj .s { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grow { flex: 1; min-width: 0; }
+.pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--ok-soft); color: var(--ok); }
+.pill.missing { background: #fbe8e6; color: var(--bad); }
+.menu-btn { border: 0; background: transparent; color: var(--muted); padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: 18px; line-height: 1; }
+.menu-btn:hover { background: var(--line-2); color: var(--ink); }
+.menu { position: absolute; right: 14px; top: 52px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.16); padding: 6px; z-index: 5; min-width: 220px; }
+.menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 12px; border-radius: 8px; cursor: pointer; font: inherit; color: var(--ink); }
+.menu button:hover { background: var(--line-2); }
+.menu button.danger { color: var(--bad); }
+.actions { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+.btn { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); padding: 8px 15px; border-radius: 10px; cursor: pointer; font: 550 14.5px/1.35 var(--font); }
+.btn:hover { background: var(--surface-2); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; margin-top: 16px; }
+.card h3 { margin: 0 0 4px; font: 620 17px/1.3 var(--display); }
+.card p { margin: 0 0 16px; color: var(--muted); font-size: 13.5px; }
+label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); font-weight: 500; margin-bottom: 12px; }
+.row { display: flex; gap: 8px; }
+input { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 9px; padding: 8px 11px; font: 14.5px var(--font); flex: 1; min-width: 0; }
+input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.err { color: var(--bad); font-size: 13px; margin: 4px 0 0; }
+.foot { margin-top: auto; padding-top: 24px; color: var(--faint); font-size: 12.5px; text-align: center; }
+.empty { padding: 26px; text-align: center; color: var(--muted); }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 11px; font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><img src="{{ICON}}" alt=""><div><h1>StudyFlow</h1><p>Wybierz projekt nauki albo załóż nowy.</p></div></div>
+  <h2>Projekty</h2>
+  <div class="list" id="list"><div class="empty">Wczytuję…</div></div>
+  <div class="actions">
+    <button class="btn primary" id="new">+ Nowy projekt</button>
+    <button class="btn" id="existing">Otwórz istniejący folder…</button>
+  </div>
+  <div id="form"></div>
+  <div class="foot">Każdy projekt jest niezależny: własny plan zajęć, przedmioty, nagrania, lekcje i ustawienia języka —<br>np. osobno dla kolejnych semestrów, kierunków albo dla innej osoby.</div>
+</div>
+<div class="toast" id="toast" hidden></div>
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+let api = null;
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), 3500); }
+function when(iso) {
+  if (!iso) return "jeszcze nie otwierany";
+  const d = new Date(iso), now = new Date();
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 86400000);
+  return days === 0 ? "otwierany dziś" : days === 1 ? "otwierany wczoraj" : `otwierany ${d.toLocaleDateString("pl-PL", { day: "numeric", month: "long" })}`;
+}
+async function render() {
+  const items = await api.list();
+  const list = $("#list");
+  if (!items.length) { list.innerHTML = '<div class="empty">Nie masz jeszcze projektów — załóż pierwszy.</div>'; return; }
+  list.innerHTML = items.map((p) => `
+    <div class="proj" data-id="${esc(p.id)}">
+      <div class="badge" style="background:${esc(p.color)}">${esc(p.name.charAt(0).toUpperCase())}</div>
+      <div class="grow"><div class="t">${esc(p.name)}</div>
+        <div class="s">${p.exists ? `${p.subjects} przedm. · ${when(p.last_opened)}` : "folder nie istnieje"} · ${esc(p.path)}</div></div>
+      ${p.running ? '<span class="pill">otwarty</span>' : ""}${p.exists ? "" : '<span class="pill missing">brak folderu</span>'}
+      <button class="menu-btn" data-menu="${esc(p.id)}" title="Więcej">⋯</button>
+    </div>`).join("");
+}
+document.addEventListener("click", async (e) => {
+  const menuBtn = e.target.closest("[data-menu]");
+  document.querySelectorAll(".menu").forEach((m) => m.remove());
+  if (menuBtn) {
+    e.stopPropagation();
+    const id = menuBtn.dataset.menu;
+    const m = document.createElement("div");
+    m.className = "menu";
+    m.innerHTML = `<button data-act="shortcut">Skrót na pulpicie</button><button data-act="reveal">Pokaż folder</button>
+      <button data-act="rename">Zmień nazwę</button><button data-act="remove" class="danger">Usuń z listy</button>`;
+    m.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const act = ev.target.dataset.act; m.remove();
+      if (act === "shortcut") { const r = await api.shortcut(id); toast(r.error ? r.error : `Na pulpicie jest skrót „${r.name}” — otwiera od razu ten projekt.`); }
+      if (act === "reveal") api.reveal(id);
+      if (act === "rename") { const n = prompt("Nowa nazwa projektu:"); if (n) { await api.rename(id, n); render(); } }
+      if (act === "remove" && confirm("Usunąć projekt z listy? Pliki (lekcje, nagrania) zostaną na dysku — możesz go potem dodać przez „Otwórz istniejący folder”.")) { await api.remove(id); render(); }
+    });
+    menuBtn.closest(".proj").append(m);
+    return;
+  }
+  const proj = e.target.closest(".proj");
+  if (proj) { proj.style.opacity = ".6"; await api.open(proj.dataset.id); toast("Otwieram…"); }
+});
+$("#new").addEventListener("click", async () => {
+  const f = $("#form");
+  f.innerHTML = `<div class="card"><h3>Nowy projekt</h3><p>Np. „Fizyka — semestr zimowy 2026/27” albo „Studia brata”. Projekt to osobny folder z całą nauką.</p>
+    <label>Nazwa<input id="pname" placeholder="np. Studia 2026/27"></label>
+    <label>Folder<div class="row"><input id="ppath"><button class="btn" id="pick" type="button">Wybierz…</button></div></label>
+    <div id="perr"></div>
+    <div class="actions" style="margin-top:6px"><button class="btn primary" id="create">Utwórz i otwórz</button><button class="btn ghost" id="cancel">Anuluj</button></div></div>`;
+  let touched = false;
+  const name = $("#pname"), path = $("#ppath");
+  name.focus();
+  f.scrollIntoView({ behavior: "smooth", block: "end" });
+  path.value = await api.suggest_path("Nauka");
+  name.addEventListener("input", async () => { if (!touched) path.value = await api.suggest_path(name.value); });
+  path.addEventListener("input", () => (touched = true));
+  $("#pick").addEventListener("click", async () => { const d = await api.choose_folder(); if (d) { path.value = d; touched = true; } });
+  $("#cancel").addEventListener("click", () => (f.innerHTML = ""));
+  $("#create").addEventListener("click", async () => {
+    const r = await api.create(name.value, path.value);
+    if (r.error) { $("#perr").innerHTML = `<p class="err">${esc(r.error)}</p>`; return; }
+    toast("Otwieram nowy projekt…");
+    await api.open(r.project.id);
+  });
+  name.addEventListener("keydown", (e) => e.key === "Enter" && $("#create").click());
+});
+$("#existing").addEventListener("click", async () => {
+  const r = await api.add_existing();
+  if (r && r.project) { toast(`Dodano „${r.project.name}”`); render(); }
+});
+window.addEventListener("pywebviewready", () => { api = window.pywebview.api; render(); });
+</script>
+</body>
+</html>

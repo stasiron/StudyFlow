@@ -1,17 +1,69 @@
-/* StudyFlow — panel. Bez frameworków: stan z /api/state co 2 s, render per zakładka. */
+/* StudyFlow — interfejs aplikacji. Bez frameworków: stan z /api/state co 2 s, widoki wg adresu (#dzis, #przedmiot/fizyka/wyklad…). */
 "use strict";
 
-let S = null;            // ostatni stan z serwera
-let ENGINE = null;       // status silnika
-let CLAUDE = null;       // status Claude CLI
-let tab = (location.hash || "#dzis").slice(1);
-const WEEKDAYS = ["Poniedziałek", "Wtorek", "Środa", "Czwartek", "Piątek", "Sobota", "Niedziela"];
-const STATUS = {
-  unassigned: ["nieprzypisane", "warn"], ready: ["czeka na transkrypcję", ""], queued: ["w kolejce", "acc"],
-  transcribing: ["transkrypcja…", "acc"], done: ["transkrypcja gotowa", "ok"], error: ["błąd", "bad"],
+let S = null;            // stan z serwera
+let ENGINE = null;       // status rozpoznawania mowy
+let CLAUDE = null;       // status Claude Code
+const classCache = {};   // dane zajęć (lekcje, daty) dla widoku przedmiotu
+let rendered = { key: null, sig: null };
+let weekOffset = 0;      // przewijanie tygodni w planie
+
+const WEEKDAYS = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
+const WD_SHORT = ["Pon", "Wt", "Śr", "Czw", "Pt", "Sob", "Nd"];
+const MONTHS = ["sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"];
+const MODEL_LABELS = {
+  "large-v3": "Najdokładniejszy — trudna akustyka i akcenty (zalecany)",
+  "large-v3-turbo": "Szybki i bardzo dokładny",
+  "medium": "Zrównoważony",
+  "small": "Szybki — dla słabszych komputerów",
+  "tiny": "Błyskawiczny — najniższa jakość",
 };
-const SOURCE = { filename: "z nazwy pliku", metadata: "z metadanych", mtime: "z daty pliku — sprawdź!", manual: "ręcznie", none: "nieznana" };
-let editing = {};        // które formularze są otwarte (żeby odświeżanie ich nie kasowało)
+const STATUS = {
+  unassigned: ["do przypisania", "warn", "alert"], ready: ["czeka na transkrypcję", "", "clock"],
+  queued: ["w kolejce", "acc", "clock"], transcribing: ["transkrypcja…", "acc", "loader"],
+  done: ["tekst gotowy", "ok", "check"], error: ["błąd", "bad", "alert"],
+};
+const JOB_KIND = { transcribe: ["Transkrypcja", "mic"], lesson: ["Claude robi lekcje", "sparkles"], engine: ["Instalacja", "cpu"], download: ["Pobieranie modelu", "inbox"] };
+
+// ---------------------------------------------------------------- ikony
+const ICONS = {
+  home: '<path d="M3.5 10.5 12 3.5l8.5 7V19a1.5 1.5 0 0 1-1.5 1.5h-4.5V15h-5v5.5H5A1.5 1.5 0 0 1 3.5 19z"/>',
+  book: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3M9 7h6"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+  open: '<path d="M2.5 5.5h6A3.5 3.5 0 0 1 12 9v11a2.5 2.5 0 0 0-2.5-2.5h-7z"/><path d="M21.5 5.5h-6A3.5 3.5 0 0 0 12 9v11a2.5 2.5 0 0 1 2.5-2.5h7z"/>',
+  phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18h2"/>',
+  sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  folder: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.5h7.5A2.5 2.5 0 0 1 21 10v7.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/>',
+  chat: '<path d="M20.5 12a8.5 8.5 0 0 1-12.3 7.6l-4.7.9 1-4.3A8.5 8.5 0 1 1 20.5 12z"/>',
+  sparkles: '<path d="M11 3.5l1.7 4.6 4.6 1.7-4.6 1.7-1.7 4.6-1.7-4.6-4.6-1.7 4.6-1.7z"/><path d="M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
+  doc: '<path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z"/><path d="M14 3v5h5M9 13h6M9 16.5h4"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5L18 7M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5"/>',
+  edit: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17z"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  inbox: '<path d="M12 3v11M7.5 9.5 12 14l4.5-4.5"/><path d="M3.5 14.5v3A2.5 2.5 0 0 0 6 20h12a2.5 2.5 0 0 0 2.5-2.5v-3"/>',
+  back: '<path d="M19 12H5M11 18l-6-6 6-6"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  alert: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 16v.5"/>',
+  layers: '<path d="M12 3.5 3 8l9 4.5L21 8z"/><path d="M3 12.5l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2.5v3M15 2.5v3M9 18.5v3M15 18.5v3M2.5 9h3M2.5 15h3M18.5 9h3M18.5 15h3"/>',
+  users: '<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5a3.5 3.5 0 0 1 0 7M18 14.5a6.5 6.5 0 0 1 3.5 5.5"/>',
+  lang: '<path d="M4 5h9M8.5 3v2M6 5c.5 3 2.5 5.5 5.5 7M11 5c-.5 3-2.6 6-6.5 8"/><path d="M13 21l4-9 4 9M14.5 18h5"/>',
+  loader: '<path d="M12 3a9 9 0 1 0 9 9"/>',
+  external: '<path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.5"/>',
+};
+function icon(name, cls) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("class", "i" + (cls ? " " + cls : ""));
+  s.innerHTML = ICONS[name] || "";
+  return s;
+}
 
 // ---------------------------------------------------------------- narzędzia
 function h(tag, attrs, ...kids) {
@@ -20,16 +72,18 @@ function h(tag, attrs, ...kids) {
     if (v == null || v === false) continue;
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "class") el.className = v;
-    else if (k === "html") el.innerHTML = v;
-    else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+    else if (k === "style" && typeof v === "object") { for (const [sk, sv] of Object.entries(v)) sk.startsWith("--") ? el.style.setProperty(sk, sv) : (el.style[sk] = sv); }
     else el.setAttribute(k, v === true ? "" : v);
   }
-  for (const kid of kids.flat()) {
+  for (const kid of kids.flat(Infinity)) {
     if (kid == null || kid === false) continue;
     el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   }
   return el;
 }
+const btn = (label, onclick, cls = "", ic = null, attrs = {}) => h("button", { type: "button", class: "btn " + cls, onclick, ...attrs }, ic ? icon(ic) : null, label);
+const iconBtn = (ic, title, onclick, cls = "") => h("button", { type: "button", class: "btn ghost icon sm " + cls, title, "aria-label": title, onclick }, icon(ic));
+
 async function api(path, method = "GET", body) {
   const opt = { method, headers: {} };
   if (body instanceof FormData) opt.body = body;
@@ -37,23 +91,38 @@ async function api(path, method = "GET", body) {
   const r = await fetch(path, opt);
   const txt = await r.text();
   let data; try { data = txt ? JSON.parse(txt) : {}; } catch { data = { detail: txt }; }
-  if (!r.ok) { toast("⚠ " + (data.detail || r.statusText)); throw new Error(data.detail); }
+  if (!r.ok) { toast(data.detail || r.statusText); throw new Error(data.detail); }
   return data;
 }
-function toast(msg, ms = 3500) {
+function toast(msg, ms = 4000) {
   const t = document.getElementById("toast");
   t.textContent = msg; t.hidden = false;
+  t.style.animation = "none"; void t.offsetWidth; t.style.animation = "";
   clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), ms);
 }
 const subj = (id) => S.data.subjects.find((s) => s.id === id);
 const subjName = (id) => (subj(id) || { name: id || "?" }).name;
+const subjColor = (id) => (subj(id) || {}).color || "#8a8f99";
 const kindName = (k) => S.kinds[k] || k;
-const fmtDT = (iso) => iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)} ${iso.slice(11, 16)}` : "—";
-const fmtDur = (s) => { if (!s) return ""; s = Math.round(s); const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
-const siteHref = (rel) => "/nauka/" + rel.split("/").map(encodeURIComponent).join("/");
+const pad = (n) => String(n).padStart(2, "0");
+const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseISO = (s) => new Date(s.slice(0, 10) + "T12:00:00");
+const plDate = (s) => { const d = parseISO(s); return `${WEEKDAYS[(d.getDay() + 6) % 7]}, ${d.toLocaleDateString("pl-PL", { day: "numeric", month: "long" })}`; };
+const longDate = (s) => parseISO(s).toLocaleDateString("pl-PL", { weekday: "long", day: "numeric", month: "long" });
+const shortDate = (s) => { const d = parseISO(s); return `${d.getDate()} ${MONTHS[d.getMonth()]}`; };
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const fmtTime = (iso) => (iso ? iso.slice(11, 16) : "");
+const fmtDur = (s) => { if (!s) return ""; s = Math.round(s); const m = Math.max(1, Math.round(s / 60)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+function daysUntil(dateStr) { return Math.round((parseISO(dateStr) - parseISO(S.today)) / 86400000); }
+function countdown(dateStr) { const n = daysUntil(dateStr); return n < 0 ? "minęło" : n === 0 ? "dziś" : n === 1 ? "jutro" : n < 5 ? `za ${n} dni` : `za ${n} dni`; }
+const plural = (n, one, few, many) => `${n} ${n === 1 ? one : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) ? few : many}`;
+const readerHref = (path) => "#czytaj/" + path.split("/").map(encodeURIComponent).join("/");
+const go = (hash) => { location.hash = hash; };
 function sel(name, options, value, attrs = {}) {
-  return h("select", { name, ...attrs }, Object.entries(options).map(([v, l]) => h("option", { value: v, selected: v === value }, l)));
+  return h("select", { name, ...attrs }, Object.entries(options).map(([v, l]) => h("option", { value: v, selected: String(v) === String(value) }, l)));
 }
+const field = (label, input, cls = "", hint = null) => h("label", { class: "field " + cls }, label, input, hint ? h("span", { class: "hint" }, hint) : null);
+const toggle = (name, checked, label, desc) => h("label", { class: "switch" }, h("input", { type: "checkbox", name, checked }), h("span", {}, label, desc ? h("span", { class: "d" }, desc) : null));
 function formData(form) {
   const o = {};
   for (const el of form.elements) {
@@ -63,475 +132,762 @@ function formData(form) {
   return o;
 }
 function subjectOptions(withEmpty) {
-  const o = withEmpty ? { "": "— wybierz —" } : {};
+  const o = withEmpty ? { "": "— wybierz przedmiot —" } : {};
   for (const s of S.data.subjects) o[s.id] = s.name;
   return o;
 }
+function langSummary(s) {
+  const st = S.data.settings;
+  const cl = (s && s.class_language) || st.class_language, sl = (s && s.study_language) || st.study_language;
+  const cls = { en: "po angielsku", pl: "po polsku", auto: "w różnych językach" }[cl] || cl;
+  const stl = { en: "po angielsku", pl: "po polsku" }[sl] || sl;
+  return `Zajęcia ${cls} · nauka ${stl}`;
+}
+function kindsOf(sid) {
+  const k = Object.keys(S.kinds).filter((k) => S.data.schedule.some((e) => e.subject === sid && e.kind === k) || S.data.recordings.some((r) => r.subject === sid && r.kind === k));
+  return k.length ? k : ["wyklad"];
+}
+function statusPill(r) {
+  const [label, cls, ic] = STATUS[r.status] || [r.status, "", "info"];
+  return h("span", { class: "pill " + cls, title: r.error || "" }, icon(ic, ic === "loader" ? "spin" : ""), label);
+}
+
+// ---------------------------------------------------------------- okna dialogowe
+const modalEl = () => document.getElementById("modal");
 function modal(...content) {
-  const m = document.getElementById("modal");
-  const b = document.getElementById("modal-body");
-  b.replaceChildren(...content);
+  const m = modalEl();
+  document.getElementById("modal-body").replaceChildren(...content.flat());
   if (!m.open) m.showModal();
+  const first = m.querySelector("input:not([type=hidden]):not([type=checkbox]), textarea, select");
+  if (first) setTimeout(() => first.focus(), 30);
 }
-
-// ---------------------------------------------------------------- zakładki
-document.getElementById("tabs").addEventListener("click", (e) => {
-  const b = e.target.closest("button[data-tab]"); if (!b) return;
-  tab = b.dataset.tab; location.hash = tab; editing = {}; render();
-});
-document.getElementById("btn-remote").addEventListener("click", async () => {
-  await api("/api/claude/remote", "POST");
-  toast("Otworzyłem okno z Remote Control. Na telefonie: aplikacja Claude → Code → sesja „StudyFlow”.", 7000);
-});
-
-function render() {
-  if (!S) return;
-  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.id === "tab-" + tab));
-  const un = S.data.recordings.filter((r) => r.status === "unassigned").length;
-  const badge = document.getElementById("badge-unassigned");
-  badge.hidden = !un; badge.textContent = un;
-  const active = document.activeElement;
-  if (active && active.closest(".tab.on") && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) {
-    renderJobs(); return; // nie przerywamy pisania
-  }
-  const fn = { dzis: renderToday, nagrania: renderRecordings, plan: renderPlan, nauka: renderLearn, ustawienia: renderSettings }[tab];
-  const root = document.getElementById("tab-" + tab);
-  if (Object.values(editing).some(Boolean) && root.dataset.rendered) { renderJobs(); return; }
-  root.replaceChildren(...[fn()].flat());
-  root.dataset.rendered = "1";
-  renderJobs();
+const closeModal = () => modalEl().open && modalEl().close();
+function ask(title, text, ok = "Tak", danger = false) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; closeModal(); resolve(v); };
+    modal(h("h2", {}, title), h("p", { class: "lead" }, text),
+      h("div", { class: "acts" }, btn("Anuluj", () => finish(false), "ghost"), btn(ok, () => finish(true), danger ? "danger" : "primary")));
+    modalEl().addEventListener("close", () => finish(false), { once: true });
+  });
 }
+const acts = (...kids) => h("div", { class: "acts" }, ...kids);
 
-// ---------------------------------------------------------------- Dziś
-function renderToday() {
-  const out = [h("h1", {}, "Dziś"), h("p", { class: "sub" }, new Date().toLocaleDateString("pl-PL", { weekday: "long", day: "numeric", month: "long" }))];
-  if (!S.data.subjects.length) {
-    out.push(h("div", { class: "hint" }, "Zacznij od zakładki ", h("a", { href: "#plan", onclick: () => { tab = "plan"; render(); } }, "Plan zajęć"),
-      ": dodaj przedmioty i godziny zajęć. Wtedy StudyFlow sam rozpozna, z jakich zajęć jest nagranie."));
-  }
-  if (ENGINE && !ENGINE.installed) {
-    out.push(h("div", { class: "hint warn" }, "Silnik transkrypcji nie jest jeszcze zainstalowany — ", h("a", { href: "#ustawienia", onclick: () => { tab = "ustawienia"; render(); } }, "Ustawienia → Silnik transkrypcji"), "."));
-  }
-  const today = S.today;
-  const recsToday = S.data.recordings.filter((r) => (r.start || "").startsWith(today));
+// ---------------------------------------------------------------- nagłówki
+function head(title, sub, tools = []) {
+  return h("div", { class: "head" }, h("div", {}, h("h1", {}, title), sub ? h("p", { class: "sub" }, sub) : null), h("div", { class: "tools" }, tools));
+}
+const sec = (title, more) => h("h2", { class: "sec" }, title, more ? h("span", { class: "more" }, more) : null);
+const emptyBox = (ic, text, action) => h("div", { class: "empty" }, icon(ic), h("div", {}, text), action ? h("div", { style: "margin-top:12px" }, action) : null);
+
+// ================================================================= DZIŚ
+function viewToday() {
+  const hr = new Date().getHours();
+  const greet = hr < 5 ? "Dobranoc" : hr < 18 ? "Dzień dobry" : "Dobry wieczór";
+  const page = h("div", { class: "page" }, head(greet, cap(longDate(S.today)), [btn("Dodaj nagrania", () => go("#nagrania"), "", "inbox")]));
+  if (!S.data.subjects.length) page.append(welcome());
+  const hol = (S.holidays || []).find((x) => x.date === S.today);
+  if (hol) page.append(h("div", { class: "note warn", style: "margin-bottom:24px" }, icon("calendar"), h("div", {}, h("b", {}, `Dziś święto: ${hol.name}. `), "Zajęć z planu dziś nie ma.")));
+
+  const left = h("div", {});
   const classes = S.today_classes;
-  const list = h("div", { class: "grid" });
-  for (const c of classes) {
-    const recs = recsToday.filter((r) => r.subject === c.subject && r.kind === c.kind);
-    list.append(h("div", { class: "card" },
-      h("div", { class: "row between" }, h("b", {}, `${c.start}–${c.end}`), c.room ? h("span", { class: "pill" }, c.room) : null),
-      h("h3", { style: "margin-top:6px" }, h("span", { class: "dot", style: { background: (subj(c.subject) || {}).color } }), `${subjName(c.subject)} — ${kindName(c.kind)}`),
-      recs.length ? recs.map((r) => statusLine(r)) : h("div", { class: "muted small" }, "Brak nagrania"),
-      h("div", { class: "row", style: "margin-top:10px" },
-        h("button", { class: "btn ghost", onclick: () => openTerminal(c.subject, c.kind) }, "Nauka"),
-        recs.some((r) => r.transcript) ? h("button", { class: "btn", onclick: () => lessonDialog(c.subject, c.kind) }, "Claude: lekcje") : null)));
+  left.append(sec("Dzisiejsze zajęcia", classes.length ? plural(classes.length, "zajęcia", "zajęcia", "zajęć") : null),
+    h("div", { class: "card flush" }, classes.length ? classes.map(classRow) : emptyBox("calendar", S.data.schedule.length ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
+      S.data.schedule.length ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft"))));
+  const todos = todoItems();
+  left.append(sec("Do zrobienia"), h("div", { class: "card flush" }, todos.length ? todos : emptyBox("check", "Wszystko na bieżąco.")));
+
+  const right = h("div", {});
+  right.append(sec("Nagrania z telefonu"), receiveCard());
+  const upcoming = S.data.events.filter((e) => e.date >= S.today).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 5);
+  right.append(sec("Nadchodzące terminy", h("a", { href: "#plan" }, "Wszystkie")), eventsCard(upcoming, "Brak zaplanowanych kolokwiów i egzaminów."));
+  page.append(h("div", { class: "cols" }, left, right));
+  return page;
+}
+function welcome() {
+  const step = (n, t, d) => h("div", {}, h("b", {}, n), h("h4", {}, t), h("p", {}, d));
+  return h("div", { class: "card welcome", style: "margin-bottom:30px" },
+    h("h3", {}, "Witaj w StudyFlow"),
+    h("p", { class: "lead" }, "Nagrywasz zajęcia, a StudyFlow zamienia je w tekst i lekcje do nauki — uporządkowane według przedmiotów i dat."),
+    h("div", { class: "steps" },
+      step(1, "Dodaj przedmioty", "I godziny zajęć — wtedy aplikacja sama rozpozna, z jakich zajęć jest nagranie."),
+      step(2, "Wyślij nagrania", "Z dyktafonu albo telefonu (np. przez LocalSend). Zostaną zamienione na tekst."),
+      step(3, "Ucz się", "Claude przygotuje lekcje, ściągi i quizy. Rozmawiaj o materiale także na telefonie.")),
+    h("div", { class: "row" }, btn("Dodaj pierwszy przedmiot", () => subjectDialog(null), "primary lg", "plus")));
+}
+function classRow(c) {
+  const recs = S.data.recordings.filter((r) => r.subject === c.subject && r.kind === c.kind && (r.start || "").startsWith(S.today));
+  const busy = recs.some((r) => ["queued", "transcribing"].includes(r.status));
+  const hasText = recs.some((r) => r.status === "done");
+  const lessons = recs.some((r) => r.lessons_made);
+  const step = (label, done, spin) => h("span", { class: "pill " + (done ? "ok" : spin ? "acc" : "") }, icon(done ? "check" : spin ? "loader" : "clock", spin ? "spin" : ""), label);
+  return h("div", { class: "cls" },
+    h("div", { class: "time" }, c.start, h("span", {}, c.end)),
+    h("div", { class: "bar", style: { background: subjColor(c.subject) } }),
+    h("div", {},
+      h("div", { class: "name" }, subjName(c.subject), h("span", { class: "muted", style: "font-weight:400" }, " · " + kindName(c.kind))),
+      c.room ? h("div", { class: "meta" }, "Sala " + c.room) : null,
+      h("div", { class: "pipe" }, step("Nagranie", recs.length > 0), step(busy ? "Transkrypcja…" : "Tekst", hasText, busy), step("Lekcje", lessons))),
+    h("div", { class: "acts" },
+      hasText && !lessons ? btn("Zrób lekcje", () => lessonDialog(c.subject, c.kind), "primary sm", "sparkles") : null,
+      iconBtn("chev", "Otwórz przedmiot", () => go(`#przedmiot/${c.subject}/${c.kind}`))));
+}
+function todoItems() {
+  const out = [];
+  const item = (ic, cls, title, sub, action) => h("div", { class: "todo" }, h("div", { class: "ic " + cls }, icon(ic)), h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, title), sub ? h("div", { class: "small muted" }, sub) : null), action);
+  const un = S.data.recordings.filter((r) => r.status === "unassigned").length;
+  if (un) out.push(item("alert", "warn", plural(un, "nagranie czeka", "nagrania czekają", "nagrań czeka") + " na przypisanie", "Nie pasowały do żadnych zajęć w planie.", btn("Przypisz", () => go("#nagrania"), "sm")));
+  const err = S.data.recordings.filter((r) => r.status === "error").length;
+  if (err) out.push(item("alert", "warn", plural(err, "nagranie", "nagrania", "nagrań") + " z błędem", "Transkrypcja się nie udała — możesz spróbować ponownie.", btn("Zobacz", () => go("#nagrania"), "sm")));
+  const groups = {};
+  for (const r of S.data.recordings) if (r.transcript && r.status === "done" && !r.lessons_made && r.subject) (groups[r.subject + "|" + r.kind] ||= []).push(r);
+  for (const [key, rs] of Object.entries(groups)) {
+    const [sid, kind] = key.split("|");
+    out.push(item("sparkles", "", `${subjName(sid)} · ${kindName(kind)}`, plural(rs.length, "nowa transkrypcja", "nowe transkrypcje", "nowych transkrypcji") + " bez lekcji",
+      btn("Zrób lekcje", () => lessonDialog(sid, kind), "soft sm")));
   }
-  out.push(h("h2", {}, "Zajęcia"), classes.length ? list : h("div", { class: "card empty" }, "Dziś nie ma zajęć w planie."));
-  out.push(h("h2", {}, "Szybki import"), receiveCard());
-  const upcoming = S.data.events.filter((e) => e.date >= today).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 6);
-  out.push(h("h2", {}, "Najbliższe terminy"), h("div", { class: "card" }, upcoming.length ? h("ul", { class: "list" }, upcoming.map((e) =>
-    h("li", { class: "row" }, h("b", {}, `${e.date.slice(8, 10)}.${e.date.slice(5, 7)}`), h("span", { class: "pill warn" }, S.event_kinds[e.kind]), h("span", {}, subjName(e.subject) + (e.title ? " — " + e.title : ""))))) : h("div", { class: "empty" }, "Brak.")));
+  if (ENGINE && !ENGINE.installed) out.push(item("cpu", "", "Zainstaluj rozpoznawanie mowy", "Bez tego nagrania nie zamienią się w tekst.", btn("Ustawienia", () => go("#ustawienia"), "sm")));
+  if (S.data.subjects.length && !S.data.schedule.length) out.push(item("calendar", "", "Ułóż plan zajęć", "Dzięki niemu nagrania przypiszą się same.", btn("Plan zajęć", () => go("#plan"), "sm")));
   return out;
 }
-function statusLine(r) {
-  const [label, cls] = STATUS[r.status] || [r.status, ""];
-  return h("div", { class: "row small", style: "margin-top:4px" }, h("span", { class: "pill " + cls }, label),
-    h("span", { class: "muted" }, `${r.start ? r.start.slice(11, 16) : ""} · ${fmtDur(r.duration)}`),
-    r.transcript ? h("a", { href: siteHref(r.transcript.replace(/\.md$/, ".html")), target: "_blank" }, "transkrypcja") : null);
-}
-
-// ---------------------------------------------------------------- Nagrania
 function receiveCard() {
   const rc = S.receive;
-  const card = h("div", { class: "card" });
+  const folder = S.receive_folder.split(/[\\/]/).pop();
   if (rc.active) {
-    const m = Math.floor(rc.seconds_left / 60), s = rc.seconds_left % 60;
-    card.append(h("div", { class: "row between" },
-      h("div", {}, h("b", {}, "📥 Odbieram nagrania… "), h("span", { class: "muted" }, `zostało ${m}:${String(s).padStart(2, "0")}`),
-        h("div", { class: "small muted" }, "Folder: " + rc.folder), rc.received.length ? h("div", { class: "small" }, "Odebrane: " + rc.received.join(", ")) : null),
-      h("button", { class: "btn quiet", onclick: () => api("/api/receive/stop", "POST").then(refresh) }, "Zakończ")));
-  } else {
-    card.append(h("div", { class: "row between" },
-      h("div", {}, h("b", {}, "Wysyłasz nagrania z telefonu przez LocalSend?"),
-        h("div", { class: "small muted" }, `Kliknij, potem wyślij pliki. Każde nowe nagranie, które pojawi się w „${S.receive_folder}”, zostanie zaimportowane.`)),
-      h("button", { class: "btn big", onclick: () => api("/api/receive/start", "POST", {}).then(refresh) }, "📥 Odbieram nagrania")));
+    return h("div", { class: "card receive on" },
+      h("div", { class: "row" }, h("span", { class: "pulse" }), h("b", {}, "Odbieram nagrania"), h("span", { class: "muted small", id: "rc-left" }, leftText())),
+      h("p", { class: "lead small", style: "margin:0" }, `Wyślij pliki z telefonu (np. LocalSend). Każde nowe nagranie w folderze „${folder}” zostanie dodane samo.`),
+      rc.received.length ? h("div", { class: "small" }, h("b", {}, "Odebrane: "), rc.received.join(", ")) : null,
+      h("div", {}, btn("Zakończ odbieranie", () => api("/api/receive/stop", "POST").then(refresh), "sm")));
   }
-  return card;
+  return h("div", { class: "card receive" },
+    h("div", {}, h("h3", {}, "Wysyłasz nagrania z telefonu?"),
+      h("p", { class: "lead small" }, `Włącz odbieranie i wyślij pliki (np. przez LocalSend). Przez ${S.data.settings.receive_minutes} min każde nowe nagranie w folderze „${folder}” zostanie dodane samo.`)),
+    h("div", {}, btn("Odbieram nagrania", () => api("/api/receive/start", "POST", {}).then(refresh), "primary", "inbox")));
+}
+function leftText() {
+  const s = S.receive.seconds_left || 0;
+  return `jeszcze ${Math.floor(s / 60)}:${pad(s % 60)}`;
+}
+function eventsCard(list, emptyText) {
+  return h("div", { class: "card flush" }, list.length ? list.map((e) => {
+    const d = parseISO(e.date);
+    const n = daysUntil(e.date);
+    return h("div", { class: "ev", style: "cursor:pointer", onclick: () => eventDialog(e) },
+      h("div", { class: "date" }, h("b", {}, d.getDate()), h("span", {}, MONTHS[d.getMonth()])),
+      h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, `${S.event_kinds[e.kind] || e.kind} · ${subjName(e.subject)}`),
+        h("div", { class: "small muted" }, [e.title, e.time].filter(Boolean).join(" · ") || cap(plDate(e.date)))),
+      h("span", { class: "pill " + (n <= 7 && n >= 0 ? "warn" : "") }, countdown(e.date)));
+  }) : emptyBox("calendar", emptyText));
 }
 
-function renderRecordings() {
-  const out = [h("h1", {}, "Nagrania")];
-  const drop = h("div", { class: "drop" }, h("strong", {}, "Upuść tutaj nagrania z dyktafonu"), "albo kliknij, żeby wybrać pliki · mp3, m4a, wav, …");
+// ================================================================= PRZEDMIOTY
+function viewSubjects() {
+  const page = h("div", { class: "page" }, head("Przedmioty", "Lekcje, transkrypcje i terminy — wszystko w jednym miejscu.",
+    [btn("Nowy przedmiot", () => subjectDialog(null), "primary", "plus")]));
+  const grid = h("div", { class: "subjects" });
+  for (const s of S.data.subjects) grid.append(subjectCard(s));
+  grid.append(h("div", { class: "card subject add", onclick: () => subjectDialog(null) }, h("div", { style: "text-align:center" }, icon("plus"), h("div", {}, "Dodaj przedmiot"))));
+  page.append(grid);
+  return page;
+}
+function subjectCard(s) {
+  const kinds = kindsOf(s.id);
+  const recs = S.data.recordings.filter((r) => r.subject === s.id);
+  const days = [...new Set(S.data.schedule.filter((e) => e.subject === s.id).sort((a, b) => a.weekday - b.weekday).map((e) => WD_SHORT[e.weekday]))];
+  const next = S.data.events.filter((e) => e.subject === s.id && e.date >= S.today).sort((a, b) => a.date.localeCompare(b.date))[0];
+  const fresh = recs.filter((r) => r.status === "done" && !r.lessons_made).length;
+  return h("div", { class: "card subject", style: { "--c": s.color }, onclick: () => go("#przedmiot/" + s.id) },
+    h("div", { class: "row between" }, h("h3", {}, s.name), fresh ? h("span", { class: "pill acc" }, icon("sparkles"), `${fresh} nowe`) : null),
+    h("p", { class: "lead small" }, langSummary(s)),
+    h("div", { class: "kinds" }, kinds.map((k) => h("span", { class: "pill" }, kindName(k)))),
+    h("div", { class: "foot" },
+      h("span", {}, days.length ? days.join(", ") : "bez planu"),
+      h("span", {}, plural(recs.length, "nagranie", "nagrania", "nagrań")),
+      next ? h("span", { style: "color:var(--warn)" }, `${S.event_kinds[next.kind]} ${countdown(next.date)}`) : null));
+}
+
+function viewSubject(r) {
+  const s = subj(r.args[0]);
+  if (!s) return h("div", { class: "page" }, emptyBox("book", "Nie ma takiego przedmiotu.", btn("Wróć do przedmiotów", () => go("#przedmioty"))));
+  const kinds = kindsOf(s.id);
+  const kind = kinds.includes(r.args[1]) ? r.args[1] : (S.kinds[r.args[1]] ? r.args[1] : kinds[0]);
+  const page = h("div", { class: "page" });
+  page.append(h("div", { class: "head" },
+    h("div", { class: "shead" }, h("div", { class: "badge", style: { background: s.color } }, s.name.charAt(0).toUpperCase()),
+      h("div", {}, h("h1", {}, s.name), h("p", { class: "sub", style: "margin-top:4px" }, langSummary(s)))),
+    h("div", { class: "tools" },
+      btn("Folder", () => api("/api/open-folder", "POST", { subject: s.id, kind }), "ghost", "folder"),
+      btn("Ustawienia przedmiotu", () => subjectDialog(s), "", "sliders"))));
+
+  const allKinds = [...new Set([...kinds, kind])];
+  const others = Object.keys(S.kinds).filter((k) => !allKinds.includes(k));
+  const slots = S.data.schedule.filter((e) => e.subject === s.id && e.kind === kind).sort((a, b) => a.weekday - b.weekday || a.start.localeCompare(b.start));
+  const recs = S.data.recordings.filter((x) => x.subject === s.id && x.kind === kind);
+  const fresh = recs.filter((x) => x.status === "done" && !x.lessons_made).length;
+  page.append(h("div", { class: "row between", style: "margin-bottom:22px" },
+    h("div", { class: "row" },
+      h("div", { class: "seg" }, allKinds.map((k) => h("button", { class: k === kind ? "on" : "", onclick: () => go(`#przedmiot/${s.id}/${k}`) }, kindName(k)))),
+      others.length ? h("select", { class: "small", style: "padding:5px 8px", onchange: (e) => e.target.value && go(`#przedmiot/${s.id}/${e.target.value}`) },
+        h("option", { value: "" }, "+ inne zajęcia"), others.map((k) => h("option", { value: k }, kindName(k)))) : null),
+    h("div", { class: "row" },
+      btn("Rozmowa z Claude", () => openTerminal(s.id, kind), "", "chat", { title: "Otwiera okno rozmowy z Claude w folderze tych zajęć (widoczne też na telefonie)" }),
+      btn(fresh ? `Zrób lekcje (${fresh} nowe)` : "Zrób lekcje", () => lessonDialog(s.id, kind), "primary", "sparkles", { disabled: !recs.some((x) => x.transcript) }))));
+  if (slots.length) page.append(h("p", { class: "muted", style: "margin:-10px 0 20px" }, icon("clock"), " ",
+    slots.map((e) => `${cap(WEEKDAYS[e.weekday])} ${e.start}–${e.end}${e.weeks !== "all" ? (e.weeks === "odd" ? " (nieparzyste)" : " (parzyste)") : ""}${e.room ? ", sala " + e.room : ""}`).join(" · ")));
+
+  const key = s.id + "/" + kind;
+  const box = h("div", { class: "cols", "data-class": key });
+  const fill = () => box.replaceChildren(...classCols(s, kind, classCache[key].data));
+  if (classCache[key]) fill(); else box.append(h("div", { class: "card" }, emptyBox("loader", "Wczytuję…")));
+  loadClass(key).then((changed) => { if (changed && box.isConnected) fill(); });
+  page.append(box);
+  return page;
+}
+async function loadClass(key) {
+  try {
+    const d = await api("/api/class/" + key);
+    const str = JSON.stringify(d);
+    if (classCache[key] && classCache[key].str === str) return false;
+    classCache[key] = { data: d, str };
+    return true;
+  } catch { return false; }
+}
+function classCols(s, kind, d) {
+  const days = d.days.length ? d.days.map((day) => {
+    const dd = parseISO(day.date);
+    return h("div", { class: "day-block" },
+      h("div", { class: "d" }, `${dd.getDate()} ${MONTHS[dd.getMonth()]}`, h("span", {}, WEEKDAYS[(dd.getDay() + 6) % 7])),
+      h("div", {},
+        day.recordings.map((r) => h("div", { class: "item" }, icon("mic", "faint"), h("span", {}, `${fmtTime(r.start)}${r.duration ? " · " + fmtDur(r.duration) : ""}`), statusPill(r),
+          r.transcript_path ? btn("Transkrypcja", () => go(readerHref(r.transcript_path)), "soft sm", "doc") : null)),
+        day.lessons.map((l) => h("div", { class: "item" }, icon("sparkles", "faint"), h("a", { href: readerHref(l.path) }, l.title)))));
+  }) : [emptyBox("mic", "Jeszcze nie ma nagrań z tych zajęć.")];
+  const lessons = [...d.lessons].reverse();
+  const evs = S.data.events.filter((e) => e.subject === s.id && e.date >= S.today).sort((a, b) => a.date.localeCompare(b.date));
+  const lessonRow = (l, ref) => h("div", { class: "lesson", onclick: () => go(readerHref(l.path)) },
+    h("div", { class: "ic" + (ref ? " ref" : "") }, icon(ref ? "layers" : "sparkles")),
+    h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, l.title), ref ? null : h("div", { class: "small muted" }, "z zajęć " + shortDate(l.date))),
+    icon("chev", "faint"));
+  return [
+    h("div", {}, sec("Zajęcia"), h("div", { class: "card flush" }, days)),
+    h("div", {},
+      sec("Lekcje", d.lessons.length ? String(d.lessons.length) : null),
+      h("div", { class: "card flush" }, lessons.length ? lessons.map((l) => lessonRow(l, false)) : emptyBox("sparkles", "Lekcje pojawią się tutaj, gdy klikniesz „Zrób lekcje”.")),
+      d.refs.length ? [sec("Ściągi i słowniczek"), h("div", { class: "card flush" }, d.refs.map((l) => lessonRow(l, true)))] : null,
+      sec("Terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); eventDialog(null, s.id); } }, "+ Dodaj")),
+      eventsCard(evs, "Brak terminów."),
+      d.page ? h("div", { style: "margin-top:14px" }, btn("Strona zajęć", () => go(readerHref(d.page)), "ghost sm", "open")) : null),
+  ];
+}
+async function openTerminal(sid, kind) {
+  await api("/api/claude/terminal", "POST", { subject: sid, kind });
+  toast(`Otworzyłem rozmowę „${subjName(sid)} – ${kindName(kind)}”. Na telefonie znajdziesz ją w aplikacji Claude → Code.`, 7000);
+}
+
+// ================================================================= CZYTNIK (lekcje, transkrypcje, strona nauki)
+function viewReader(r) {
+  const path = r.raw.slice("czytaj/".length) || "index.html";
+  const src = "/nauka/" + path;
+  const title = h("span", { class: "title" }, "");
+  const frame = h("iframe", { src, title: "Strona nauki" });
+  frame.addEventListener("load", () => { try { title.textContent = frame.contentDocument.title || ""; } catch { /* inna domena */ } });
+  return h("div", { class: "page wide" }, h("div", { class: "reader" },
+    h("div", { class: "bar" },
+      btn("Wróć", () => (history.length > 1 ? history.back() : go("#dzis")), "ghost sm", "back"),
+      title, h("span", { class: "grow" }),
+      btn("Odśwież", () => frame.contentWindow.location.reload(), "ghost sm", "refresh"),
+      h("a", { class: "btn ghost sm", href: src, target: "_blank", rel: "noopener", title: "Otwórz w przeglądarce (np. do druku)" }, icon("external"), "W przeglądarce")),
+    frame));
+}
+
+// ================================================================= NAGRANIA
+function viewRecordings() {
+  const page = h("div", { class: "page" }, head("Nagrania", "Dodaj nagrania z dyktafonu lub telefonu — StudyFlow sam rozpozna, z jakich są zajęć."));
   const input = h("input", { type: "file", multiple: true, accept: "audio/*,video/*", hidden: true, onchange: () => upload(input.files) });
-  drop.addEventListener("click", () => input.click());
+  const drop = h("div", { class: "drop", onclick: () => input.click() },
+    h("div", { class: "big" }, icon("inbox")), h("strong", {}, "Przeciągnij tutaj nagrania"), h("span", { class: "muted small" }, "albo kliknij, żeby wybrać pliki · mp3, m4a, wav i inne"));
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files); });
-  out.push(h("div", { class: "cols" }, h("div", {}, drop, input), receiveCard()));
-  out.push(h("p", { class: "small muted" }, "Możesz też ustawić w LocalSend folder zapisu na ",
-    h("a", { href: "#", onclick: (e) => { e.preventDefault(); api("/api/open-folder", "POST", { which: "drop" }); } }, S.drop_folder),
-    " — wtedy nagrania importują się zawsze, bez klikania."));
+  drop.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); drop.classList.remove("over"); upload(e.dataTransfer.files); });
+  page.append(h("div", { class: "cols-2" }, h("div", {}, drop, input), receiveCard()));
+  page.append(h("p", { class: "small muted", style: "margin:12px 2px 0" }, icon("info"), " Wskazówka: jeśli w LocalSend ustawisz folder zapisu na ",
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); api("/api/open-folder", "POST", { which: "drop" }); } }, "_wrzuc_nagrania"),
+    ", nagrania będą dodawane zawsze, bez klikania."));
 
   const recs = [...S.data.recordings].sort((a, b) => (b.start || "").localeCompare(a.start || ""));
   const un = recs.filter((r) => r.status === "unassigned");
-  if (un.length) {
-    out.push(h("h2", {}, `Do przypisania (${un.length})`));
-    out.push(...un.map(assignCard));
-  }
-  out.push(h("h2", {}, "Wszystkie nagrania"));
+  if (un.length) page.append(sec(`Do przypisania · ${un.length}`), h("div", { class: "stack" }, un.map(assignCard)));
   const rest = recs.filter((r) => r.status !== "unassigned");
-  out.push(h("div", { class: "card" }, rest.length ? h("ul", { class: "list" }, rest.map(recRow)) : h("div", { class: "empty" }, "Brak nagrań.")));
-  return out;
+  page.append(sec("Wszystkie nagrania", rest.length ? String(rest.length) : null),
+    h("div", { class: "card flush" }, rest.length ? rest.map(recRow) : emptyBox("mic", "Nie ma jeszcze nagrań.")));
+  return page;
 }
 async function upload(files) {
   if (!files || !files.length) return;
   const fd = new FormData();
   for (const f of files) fd.append("files", f, f.name);
-  toast(`Wysyłam ${files.length} plik(i)…`, 60000);
+  toast(`Dodaję ${plural(files.length, "plik", "pliki", "plików")}…`, 60000);
   const r = await api("/api/upload", "POST", fd);
   const ok = r.imported.filter((x) => x.status !== "unassigned").length;
   const dup = r.imported.filter((x) => x.duplicate).length;
-  toast(`Zaimportowano ${r.imported.length}: przypisane automatycznie ${ok}` + (dup ? `, duplikaty ${dup}` : ""), 6000);
+  const un = r.imported.length - ok;
+  toast(`Dodano ${r.imported.length}: ${ok} przypisane do zajęć` + (un ? `, ${un} do przypisania` : "") + (dup ? `, ${dup} już było` : ""), 6000);
   refresh();
 }
 function assignCard(r) {
   const f = h("form", { class: "form", onsubmit: async (e) => {
     e.preventDefault(); const d = formData(f);
-    await api(`/api/recordings/${r.id}/assign`, "POST", d); editing[r.id] = false; toast("Przypisano"); refresh();
-  } },
-    h("label", {}, "Przedmiot", sel("subject", subjectOptions(true), "")),
-    h("label", {}, "Zajęcia", sel("kind", S.kinds, "wyklad")),
-    h("label", {}, "Początek nagrania", h("input", { type: "datetime-local", name: "start", value: (r.start || "").slice(0, 16),
+    if (!d.subject) { toast("Wybierz przedmiot"); return; }
+    await api(`/api/recordings/${r.id}/assign`, "POST", d); toast("Przypisano"); refresh(); } },
+    field("Przedmiot", sel("subject", subjectOptions(true), "")),
+    field("Zajęcia", sel("kind", S.kinds, "wyklad")),
+    field("Początek nagrania", h("input", { type: "datetime-local", name: "start", value: (r.start || "").slice(0, 16),
       onchange: async (e) => { const m = await api(`/api/recordings/${r.id}/suggest`, "POST", { start: e.target.value });
-        if (m.match) { f.subject.value = m.match.subject; f.kind.value = m.match.kind; toast(`Pasuje: ${subjName(m.match.subject)} — ${kindName(m.match.kind)}`); } } })),
-    h("div", { class: "row" }, h("button", { class: "btn" }, "Przypisz"),
-      h("button", { type: "button", class: "btn danger", onclick: () => delRec(r) }, "Usuń")));
-  f.addEventListener("focusin", () => (editing[r.id] = true));
-  return h("div", { class: "card" },
-    h("div", { class: "row between" }, h("b", {}, r.original_name), h("span", { class: "muted small" }, fmtDur(r.duration))),
-    h("div", { class: "small muted", style: "margin-bottom:8px" },
-      r.start ? `Początek: ${fmtDT(r.start)} (${SOURCE[r.start_source] || r.start_source}) — nie pasuje do żadnych zajęć w planie.` : "Nie udało się ustalić godziny nagrania."),
+        if (m.match) { f.subject.value = m.match.subject; f.kind.value = m.match.kind; toast(`Pasuje do: ${subjName(m.match.subject)} · ${kindName(m.match.kind)}`); } } })),
+    h("div", { class: "row wide" }, h("button", { class: "btn primary" }, icon("check"), "Przypisz"), btn("Usuń", () => delRec(r), "ghost danger", "trash")));
+  const src = { filename: "z nazwy pliku", metadata: "z danych nagrania", mtime: "z daty pliku — może być niedokładna", manual: "wpisana ręcznie" }[r.start_source] || "";
+  return h("div", { class: "card assign" },
+    h("div", { class: "row" }, h("div", { class: "todo", style: "padding:0;border:0" }, h("div", { class: "ic warn" }, icon("mic"))),
+      h("div", { class: "grow" }, h("div", { style: "font-weight:600" }, r.original_name),
+        h("div", { class: "small muted" }, r.start ? `${cap(plDate(r.start))}, ${fmtTime(r.start)} (${src}) · ${fmtDur(r.duration)} — nie pasuje do żadnych zajęć z planu.` : "Nie udało się ustalić, kiedy było nagranie."))),
     f);
 }
 function recRow(r) {
-  const [label, cls] = STATUS[r.status] || [r.status, ""];
-  const tr = r.transcript ? h("a", { class: "btn ghost", href: siteHref(r.transcript.replace(/\.md$/, ".html")), target: "_blank" }, "Transkrypcja") : null;
-  return h("li", {},
-    h("div", { class: "row between" },
-      h("div", {}, h("span", { class: "dot", style: { background: (subj(r.subject) || {}).color } }), h("b", {}, `${subjName(r.subject)} — ${kindName(r.kind)}`),
-        " ", h("span", { class: "muted" }, fmtDT(r.start)), " ", h("span", { class: "pill " + cls }, label),
-        r.start_source === "mtime" ? h("span", { class: "pill warn", title: "Godzina wzięta z daty pliku — może być niedokładna" }, "godzina?") : null),
-      h("div", { class: "row" }, tr,
-        ["ready", "error", "done"].includes(r.status) ? h("button", { class: "btn quiet", onclick: () => api(`/api/recordings/${r.id}/transcribe`, "POST").then(refresh) }, r.status === "done" ? "Transkrybuj ponownie" : "Transkrybuj") : null,
-        h("button", { class: "btn quiet", onclick: () => api(`/api/recordings/${r.id}/unassign`, "POST").then(refresh), title: "Przenieś do „Do przypisania”" }, "Zmień zajęcia"),
-        h("button", { class: "btn danger", onclick: () => delRec(r) }, "Usuń"))),
-    h("div", { class: "small muted" }, `${r.original_name} · ${fmtDur(r.duration)}`, r.speakers ? ` · mówców: ${r.speakers}` : "", r.error ? h("div", { style: "color:var(--bad)" }, r.error) : null));
+  return h("div", { class: "rec" },
+    h("span", { class: "dot", style: { background: subjColor(r.subject) } }),
+    h("div", { class: "grow" },
+      h("div", { style: "font-weight:560" }, `${subjName(r.subject)} · ${kindName(r.kind)}`),
+      h("div", { class: "small muted" }, [r.start ? `${cap(plDate(r.start))}, ${fmtTime(r.start)}` : null, fmtDur(r.duration), r.speakers ? plural(r.speakers, "mówca", "mówców", "mówców") : null].filter(Boolean).join(" · ")),
+      r.error ? h("div", { class: "small", style: "color:var(--bad);margin-top:2px" }, r.error) : null),
+    statusPill(r),
+    h("div", { class: "acts" },
+      r.transcript ? iconBtn("doc", "Otwórz transkrypcję", () => go(readerHref(r.transcript.replace(/\.md$/, ".html")))) : null,
+      ["ready", "error", "done"].includes(r.status) ? iconBtn("refresh", r.status === "done" ? "Zrób transkrypcję ponownie" : "Zrób transkrypcję", () => api(`/api/recordings/${r.id}/transcribe`, "POST").then(() => { toast("Dodano do kolejki"); refresh(); })) : null,
+      iconBtn("edit", "Przypisz do innych zajęć", () => api(`/api/recordings/${r.id}/unassign`, "POST").then(() => { toast("Nagranie czeka teraz na przypisanie (u góry)"); refresh(); })),
+      iconBtn("trash", "Usuń", () => delRec(r), "danger")));
 }
 async function delRec(r) {
-  if (!confirm(`Usunąć nagranie „${r.original_name}” z listy? Plik trafi do kosza StudyFlow (.studyflow/kosz), transkrypcja zostaje.`)) return;
+  if (!(await ask("Usunąć nagranie?", `„${r.original_name}” zniknie z listy. Plik trafi do kosza StudyFlow, a transkrypcja i lekcje zostaną.`, "Usuń", true))) return;
   await api(`/api/recordings/${r.id}`, "DELETE"); refresh();
 }
 
-// ---------------------------------------------------------------- Plan zajęć
-function renderPlan() {
-  const out = [h("h1", {}, "Plan zajęć")];
-
-  // przedmioty
-  out.push(h("h2", {}, "Przedmioty"));
-  const grid = h("div", { class: "grid" });
-  for (const s of S.data.subjects) grid.append(subjectCard(s));
-  grid.append(subjectCard(null));
-  out.push(grid);
-
-  // tydzień
-  out.push(h("h2", {}, "Tydzień"));
-  if (!S.data.subjects.length) out.push(h("div", { class: "card empty" }, "Najpierw dodaj przedmiot."));
-  else {
-    const week = h("div", { class: "week" });
-    const days = S.data.schedule.some((e) => e.weekday >= 5) ? 7 : 5;
-    for (let d = 0; d < days; d++) {
-      const items = S.data.schedule.filter((e) => e.weekday === d).sort((a, b) => a.start.localeCompare(b.start));
-      week.append(h("div", { class: "day" }, h("h3", {}, WEEKDAYS[d]), items.map((e) =>
-        h("div", { class: "slot", style: { borderLeftColor: (subj(e.subject) || {}).color }, onclick: () => scheduleForm(e) },
-          h("b", {}, subjName(e.subject)), `${kindName(e.kind)} · ${e.start}–${e.end}`,
-          e.weeks !== "all" ? ` · ${e.weeks === "odd" ? "nieparz." : "parz."}` : "", e.room ? ` · ${e.room}` : ""))));
-    }
-    out.push(week, h("div", { class: "row", style: "margin-top:10px" }, h("button", { class: "btn", onclick: () => scheduleForm(null) }, "+ Dodaj zajęcia")));
-  }
-
-  // semestr
+// ================================================================= PLAN
+function viewPlan() {
   const sem = S.data.semester;
-  const semForm = h("form", { class: "form", onsubmit: async (e) => { e.preventDefault();
-    await api("/api/semester", "POST", { ...formData(semForm), days_off: S.data.days_off }); editing.sem = false; toast("Zapisano semestr"); refresh(); } },
-    h("label", {}, "Nazwa", h("input", { name: "name", value: sem.name, placeholder: "np. Semestr zimowy 2026/27" })),
-    h("label", {}, "Początek", h("input", { type: "date", name: "start", value: sem.start })),
-    h("label", {}, "Koniec", h("input", { type: "date", name: "end", value: sem.end })),
-    h("button", { class: "btn" }, "Zapisz"));
-  semForm.addEventListener("focusin", () => (editing.sem = true));
-  const off = h("div", { class: "row", style: "margin-top:10px" }, h("span", { class: "muted small" }, "Dni wolne:"),
-    S.data.days_off.map((d, i) => h("span", { class: "pill" }, `${d.date} ${d.note || ""} `, h("a", { href: "#", onclick: async (e) => { e.preventDefault();
-      const days_off = S.data.days_off.filter((_, j) => j !== i); await api("/api/semester", "POST", { ...sem, days_off }); refresh(); } }, "×"))),
-    h("input", { type: "date", id: "off-date" }), h("input", { id: "off-note", placeholder: "opis (np. Święto)" }),
-    h("button", { class: "btn quiet", onclick: async () => { const date = document.getElementById("off-date").value; if (!date) return;
-      await api("/api/semester", "POST", { ...sem, days_off: [...S.data.days_off, { date, note: document.getElementById("off-note").value }] }); refresh(); } }, "+ Dzień wolny"));
-  out.push(h("h2", {}, "Semestr"), h("div", { class: "card" }, h("p", { class: "small muted", style: "margin-top:0" },
-    "Początek semestru wyznacza tygodnie parzyste/nieparzyste (pierwszy tydzień = nieparzysty)."), semForm, off));
-
-  // terminy
-  out.push(h("h2", {}, "Terminy i kolokwia"));
-  const evs = [...S.data.events].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-  out.push(h("div", { class: "card" }, evs.length ? h("ul", { class: "list" }, evs.map((e) => h("li", { class: "row between" },
-    h("div", {}, h("b", {}, `${e.date.slice(8, 10)}.${e.date.slice(5, 7)}.${e.date.slice(0, 4)} ${e.time || ""}`), " ",
-      h("span", { class: "pill warn" }, S.event_kinds[e.kind]), " ", subjName(e.subject), e.title ? ` — ${e.title}` : "",
-      e.notes ? h("div", { class: "small muted" }, e.notes) : null),
-    h("div", { class: "row" }, h("button", { class: "btn quiet", onclick: () => eventForm(e) }, "Edytuj"),
-      h("button", { class: "btn danger", onclick: async () => { if (confirm("Usunąć termin?")) { await api(`/api/events/${e.id}`, "DELETE"); refresh(); } } }, "Usuń"))))) : h("div", { class: "empty" }, "Brak terminów."),
-    h("div", { class: "row", style: "margin-top:10px" }, h("button", { class: "btn", onclick: () => eventForm(null), disabled: !S.data.subjects.length }, "+ Dodaj termin"))));
-  return out;
-}
-function subjectCard(s) {
-  const isNew = !s;
-  s = s || { name: "", color: S.palette[S.data.subjects.length % S.palette.length], class_language: "", study_language: "", terminology: "", glossary: "" };
-  const inherit = (o) => ({ "": "jak w ustawieniach", ...o });
-  const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
-    await api("/api/subjects", "POST", { ...formData(f), id: s.id }); editing["s" + (s.id || "new")] = false; toast("Zapisano przedmiot"); refresh(); } },
-    h("div", { class: "row" }, h("input", { type: "color", name: "color", value: s.color, style: "width:44px;padding:2px" }),
-      h("input", { name: "name", value: s.name, placeholder: isNew ? "Nowy przedmiot, np. Fizyka" : "", required: true, style: "flex:1" })),
-    isNew ? null : h("details", {}, h("summary", { class: "small" }, "Język i słowa kluczowe"),
-      h("div", { class: "form", style: "margin-top:8px" },
-        h("label", {}, "Język zajęć", sel("class_language", inherit(S.langs), s.class_language)),
-        h("label", {}, "Język nauki", sel("study_language", inherit({ pl: "polski", en: "angielski" }), s.study_language)),
-        h("label", { class: "wide" }, "Terminologia", sel("terminology", inherit(S.terminology), s.terminology)),
-        h("label", { class: "wide" }, "Słowa kluczowe (pomagają Whisperowi i Claude: nazwiska, terminy, wzory)",
-          h("textarea", { name: "glossary", placeholder: "np. Schrödinger, eigenvalue, Hamiltonian, Planck constant" }, s.glossary || "")))),
-    h("div", { class: "row" }, h("button", { class: "btn" }, isNew ? "+ Dodaj" : "Zapisz"),
-      isNew ? null : h("button", { type: "button", class: "btn danger", onclick: async () => {
-        if (!confirm(`Usunąć przedmiot „${s.name}” z planu? Pliki (lekcje, transkrypcje) zostaną na dysku.`)) return;
-        await api(`/api/subjects/${s.id}`, "DELETE"); refresh(); } }, "Usuń")));
-  f.addEventListener("focusin", () => (editing["s" + (s.id || "new")] = true));
-  f.addEventListener("focusout", () => setTimeout(() => { if (!f.contains(document.activeElement)) editing["s" + (s.id || "new")] = false; }, 50));
-  return h("div", { class: "card" }, f);
-}
-function scheduleForm(e) {
-  const isNew = !e;
-  e = e || { subject: S.data.subjects[0]?.id, kind: "wyklad", weekday: 0, start: "08:00", end: "09:30", room: "", weeks: "all" };
-  const days = {}; WEEKDAYS.forEach((d, i) => (days[i] = d));
-  const f = h("form", { class: "form", onsubmit: async (ev) => { ev.preventDefault();
-    await api("/api/schedule", "POST", { ...formData(f), id: e.id }); document.getElementById("modal").close(); toast("Zapisano"); refresh(); } },
-    h("label", {}, "Przedmiot", sel("subject", subjectOptions(false), e.subject)),
-    h("label", {}, "Zajęcia", sel("kind", S.kinds, e.kind)),
-    h("label", {}, "Dzień", sel("weekday", days, String(e.weekday))),
-    h("label", {}, "Od", h("input", { type: "time", name: "start", value: e.start, required: true })),
-    h("label", {}, "Do", h("input", { type: "time", name: "end", value: e.end, required: true })),
-    h("label", {}, "Tygodnie", sel("weeks", { all: "co tydzień", odd: "nieparzyste", even: "parzyste" }, e.weeks)),
-    h("label", {}, "Sala", h("input", { name: "room", value: e.room })),
-    h("div", { class: "row wide" }, h("button", { class: "btn" }, "Zapisz"),
-      isNew ? null : h("button", { type: "button", class: "btn danger", onclick: async () => { await api(`/api/schedule/${e.id}`, "DELETE"); document.getElementById("modal").close(); refresh(); } }, "Usuń z planu")));
-  modal(h("h2", { style: "margin-top:0" }, isNew ? "Nowe zajęcia" : "Edytuj zajęcia"), f);
-}
-function eventForm(e) {
-  const isNew = !e;
-  e = e || { subject: S.data.subjects[0]?.id, kind: "kolokwium", date: S.today, time: "", title: "", notes: "" };
-  const f = h("form", { class: "form", onsubmit: async (ev) => { ev.preventDefault();
-    await api("/api/events", "POST", { ...formData(f), id: e.id }); document.getElementById("modal").close(); toast("Zapisano"); refresh(); } },
-    h("label", {}, "Przedmiot", sel("subject", subjectOptions(false), e.subject)),
-    h("label", {}, "Rodzaj", sel("kind", S.event_kinds, e.kind)),
-    h("label", {}, "Data", h("input", { type: "date", name: "date", value: e.date, required: true })),
-    h("label", {}, "Godzina", h("input", { type: "time", name: "time", value: e.time })),
-    h("label", { class: "wide" }, "Tytuł", h("input", { name: "title", value: e.title, placeholder: "np. Kolokwium 1 — kinematyka" })),
-    h("label", { class: "wide" }, "Notatki (zakres materiału, sala…)", h("textarea", { name: "notes" }, e.notes)),
-    h("div", { class: "row wide" }, h("button", { class: "btn" }, "Zapisz")));
-  modal(h("h2", { style: "margin-top:0" }, isNew ? "Nowy termin" : "Edytuj termin"), f);
-}
-
-// ---------------------------------------------------------------- Nauka
-function renderLearn() {
-  const out = [h("h1", {}, "Nauka"), h("p", { class: "sub" },
-    "„Nauka” otwiera rozmowę z Claude w folderze zajęć (widoczną też na telefonie). „Claude: lekcje” robi lekcje w tle z nowych transkrypcji.")];
-  if (CLAUDE && !CLAUDE.installed) out.push(h("div", { class: "hint warn" }, "Nie znaleziono Claude Code. Zainstaluj go i zaloguj się swoim kontem: ",
-    h("a", { href: "https://claude.com/claude-code", target: "_blank" }, "claude.com/claude-code")));
-  if (!S.data.subjects.length) out.push(h("div", { class: "card empty" }, "Dodaj przedmioty w zakładce Plan zajęć."));
-  const grid = h("div", { class: "grid" });
-  for (const s of S.data.subjects) {
-    const kinds = Object.keys(S.kinds).filter((k) => S.data.schedule.some((e) => e.subject === s.id && e.kind === k) || S.data.recordings.some((r) => r.subject === s.id && r.kind === k));
-    grid.append(h("div", { class: "card" },
-      h("div", { class: "row between" }, h("h3", {}, h("span", { class: "dot", style: { background: s.color } }), s.name),
-        h("a", { href: `/nauka/przedmioty/${s.id}/index.html`, target: "_blank", class: "small" }, "strona ↗")),
-      kinds.length ? h("ul", { class: "list" }, kinds.map((k) => {
-        const recs = S.data.recordings.filter((r) => r.subject === s.id && r.kind === k);
-        const fresh = recs.filter((r) => r.transcript && !r.lessons_made).length;
-        return h("li", {},
-          h("div", { class: "row between" }, h("b", {}, kindName(k)),
-            h("span", { class: "small muted" }, `${recs.filter((r) => r.transcript).length} transkrypcji`, fresh ? h("span", { class: "pill acc", style: "margin-left:6px" }, `${fresh} nowe`) : null)),
-          h("div", { class: "row", style: "margin-top:6px" },
-            h("button", { class: "btn ghost", onclick: () => openTerminal(s.id, k) }, "Nauka"),
-            h("button", { class: "btn", onclick: () => lessonDialog(s.id, k), disabled: !recs.some((r) => r.transcript) }, "Claude: lekcje"),
-            h("a", { class: "btn quiet", href: `/nauka/przedmioty/${s.id}/${k}/index.html`, target: "_blank" }, "Lekcje ↗"),
-            h("button", { class: "btn quiet", onclick: () => api("/api/open-folder", "POST", { subject: s.id, kind: k }) }, "Folder")));
-      })) : h("div", { class: "empty small" }, "Brak zajęć w planie.")));
+  const page = h("div", { class: "page" }, head("Plan zajęć", sem.name || (sem.start ? `Semestr od ${shortDate(sem.start)}` : "Tydzień zajęć — kliknij w wolne miejsce, żeby dodać zajęcia."),
+    S.data.subjects.length ? [weekOffset ? btn("Ten tydzień", () => { weekOffset = 0; render(true); }, "ghost") : null, btn("Dodaj termin", () => eventDialog(null), "", "calendar"), btn("Dodaj zajęcia", () => scheduleDialog(null), "primary", "plus")] : []));
+  if (!S.data.subjects.length) {
+    page.append(h("div", { class: "note" }, icon("info"), h("div", { class: "grow" }, "Najpierw dodaj przedmiot — potem ułożysz dla niego plan."), btn("Dodaj przedmiot", () => subjectDialog(null), "primary sm", "plus")));
+    return page;
   }
-  out.push(grid);
-  out.push(h("div", { class: "card", style: "margin-top:16px" }, h("h3", {}, "📱 Telefon i wiele rozmów naraz"),
-    h("p", { class: "small", style: "margin:0" }, "Każdy przycisk „Nauka” otwiera osobną rozmowę z włączonym Remote Control — możesz mieć kilka naraz. ",
-      "Przycisk „Remote z telefonem” na górze uruchamia serwer Remote Control dla całego folderu nauki: w aplikacji Claude na telefonie (zakładka Code) zaczynasz tam dowolnie wiele nowych rozmów. ",
-      "Komputer musi być włączony, a okno konsoli otwarte.")));
-  return out;
+  page.append(weekGrid());
+  const evs = [...S.data.events].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const future = evs.filter((e) => e.date >= S.today), past = evs.filter((e) => e.date < S.today);
+  page.append(h("div", { class: "cols", style: "margin-top:10px" },
+    h("div", {}, sec("Kolokwia, egzaminy, terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); eventDialog(null); } }, "+ Dodaj")),
+      eventsCard(future, "Brak terminów — dodaj kolokwia, żeby Claude wiedział, na co się przygotować."),
+      past.length ? h("details", { class: "adv" }, h("summary", {}, `Minione (${past.length})`), h("div", {}, eventsCard(past.reverse(), ""))) : null),
+    h("div", {}, sec("Semestr"), semesterCard())));
+  return page;
 }
-async function openTerminal(sid, kind) {
-  await api("/api/claude/terminal", "POST", { subject: sid, kind });
-  toast(`Otworzyłem rozmowę „${subjName(sid)} – ${kindName(kind)}”. Na telefonie znajdziesz ją w aplikacji Claude → Code.`, 6000);
+function weekGrid() {
+  const toMin = (t) => { const [a, b] = t.split(":").map(Number); return a * 60 + b; };
+  const sch = S.data.schedule;
+  const days = sch.some((e) => e.weekday >= 5) ? 7 : 5;
+  let h0 = 8, h1 = 17;
+  for (const e of sch) { h0 = Math.min(h0, Math.floor(toMin(e.start) / 60)); h1 = Math.max(h1, Math.ceil(toMin(e.end) / 60)); }
+  const PX = 52, height = (h1 - h0) * PX;
+  const now = new Date(), todayIdx = (now.getDay() + 6) % 7;
+  const monday = new Date(now); monday.setDate(now.getDate() - todayIdx + weekOffset * 7);
+  const curIdx = weekOffset === 0 ? todayIdx : -1;
+  const nav = (d) => (ev) => { ev.stopPropagation(); weekOffset = d === 0 ? 0 : weekOffset + d; render(true); };
+  const freeDays = {};
+  const grid = h("div", { class: "week", style: { gridTemplateColumns: `52px repeat(${days}, 1fr)` } },
+    h("div", { class: "wh wnav" }, h("button", { title: "Poprzedni tydzień", onclick: nav(-1) }, "‹"), h("button", { title: "Następny tydzień", onclick: nav(1) }, "›")));
+  for (let d = 0; d < days; d++) {
+    const dt = new Date(monday); dt.setDate(monday.getDate() + d);
+    const hol = (S.holidays || []).find((x) => x.date === isoDate(dt));
+    const off = S.data.days_off.find((x) => x.date === isoDate(dt));
+    grid.append(h("div", { class: "wh" + (d === curIdx ? " today" : "") + (hol || off ? " holiday" : ""), title: hol ? hol.name : off ? off.note || "Dzień wolny" : null },
+      `${WD_SHORT[d]} `, h("span", { class: "muted", style: "font-weight:400" }, dt.getDate()), hol || off ? h("small", {}, hol ? hol.name : off.note || "wolne") : null));
+    freeDays[d] = !!(hol || off);
+  }
+  const gut = h("div", { class: "gut", style: { height: height + "px" } });
+  for (let hh = h0; hh < h1; hh++) gut.append(h("span", { style: { top: (hh - h0) * PX + 3 + "px" } }, `${hh}:00`));
+  grid.append(gut);
+  for (let d = 0; d < days; d++) {
+    const col = h("div", { class: "col" + (d === curIdx ? " today" : "") + (freeDays[d] ? " holiday" : ""), style: { height: height + "px" }, title: "Kliknij, żeby dodać zajęcia",
+      onclick: (ev) => { if (ev.target !== col && !ev.target.classList.contains("hl")) return;
+        const hour = h0 + Math.floor(ev.offsetY / PX); scheduleDialog(null, { weekday: d, start: `${pad(hour)}:00`, end: `${pad(Math.min(hour + 1, 23))}:30` }); } });
+    for (let hh = 1; hh < h1 - h0; hh++) col.append(h("div", { class: "hl", style: { top: hh * PX + "px" } }));
+    for (const e of sch.filter((x) => x.weekday === d)) {
+      const top = (toMin(e.start) - h0 * 60) / 60 * PX, ht = Math.max(24, (toMin(e.end) - toMin(e.start)) / 60 * PX - 3);
+      col.append(h("div", { class: "slot", style: { top: top + "px", height: ht + "px", "--c": subjColor(e.subject) }, onclick: (ev) => { ev.stopPropagation(); scheduleDialog(e); } },
+        h("b", {}, subjName(e.subject)),
+        h("span", {}, `${kindName(e.kind)} · ${e.start}–${e.end}`),
+        ht > 60 ? h("div", {}, h("span", { class: "muted" }, [e.room ? "sala " + e.room : null, e.weeks !== "all" ? (e.weeks === "odd" ? "tyg. nieparzyste" : "tyg. parzyste") : null].filter(Boolean).join(" · "))) : null));
+    }
+    grid.append(col);
+  }
+  return grid;
 }
-function lessonDialog(sid, kind) {
-  const recs = S.data.recordings.filter((r) => r.subject === sid && r.kind === kind && r.transcript).sort((a, b) => b.start.localeCompare(a.start));
-  const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
-    const transcripts = [...f.querySelectorAll("input[name=t]:checked")].map((x) => x.value);
-    if (!transcripts.length) { toast("Zaznacz co najmniej jedną transkrypcję"); return; }
-    await api("/api/claude/lesson", "POST", { subject: sid, kind, transcripts, extra: f.extra.value });
-    document.getElementById("modal").close(); toast("Claude robi lekcje w tle — postęp w prawym dolnym rogu.", 6000); refresh(); } },
-    h("div", { class: "checks stack" }, recs.map((r) => h("label", {}, h("input", { type: "checkbox", name: "t", value: r.transcript, checked: !r.lessons_made }),
-      `${fmtDT(r.start)} · ${fmtDur(r.duration)}`, r.lessons_made ? h("span", { class: "pill ok" }, "lekcje zrobione") : h("span", { class: "pill acc" }, "nowa")))),
-    h("label", {}, "Dodatkowe życzenia (opcjonalnie)", h("textarea", { name: "extra", placeholder: "np. skup się na zadaniach obliczeniowych; za tydzień kolokwium z tego działu" })),
-    h("div", { class: "row" }, h("button", { class: "btn big" }, "Zrób lekcje")));
-  modal(h("h2", { style: "margin-top:0" }, `Lekcje: ${subjName(sid)} — ${kindName(kind)}`),
-    h("p", { class: "small muted" }, "Claude (Twoje konto) przeczyta zaznaczone transkrypcje i stworzy lekcje, ściągi i słowniczek. Zużywa limit Twojej subskrypcji."), f);
+function semesterCard() {
+  const sem = S.data.semester;
+  const f = h("form", { class: "form", style: "grid-template-columns:1fr 1fr", onsubmit: async (e) => { e.preventDefault();
+    await api("/api/semester", "POST", { ...formData(f), days_off: S.data.days_off }); toast("Zapisano"); refresh(); } },
+    field("Nazwa", h("input", { name: "name", value: sem.name, placeholder: "np. Semestr zimowy 2026/27" }), "wide"),
+    field("Początek", h("input", { type: "date", name: "start", value: sem.start })),
+    field("Koniec", h("input", { type: "date", name: "end", value: sem.end })),
+    h("div", { class: "wide row between" }, h("span", { class: "small faint" }, "Pierwszy tydzień semestru = nieparzysty."), h("button", { class: "btn sm" }, "Zapisz")));
+  const offDate = h("input", { type: "date" }), offNote = h("input", { placeholder: "np. Dzień rektorski", style: "flex:1" });
+  const holForm = h("form", { "data-autosave": "" }, toggle("polish_holidays", S.data.settings.polish_holidays !== false, "Polskie święta to dni wolne",
+    "Np. 1 i 11 listopada, Wigilia, Boże Ciało — wykrywane automatycznie, także w kolejnych latach."));
+  holForm.addEventListener("change", async () => { await api("/api/settings", "POST", formData(holForm)); toast("Zapisano"); refresh(); });
+  const semHol = (S.holidays || []).filter((x) => (!sem.start || x.date >= sem.start) && (!sem.end || x.date <= sem.end) && x.date >= S.today);
+  return h("div", { class: "card" }, f,
+    h("div", { style: "margin-top:18px;padding-top:14px;border-top:1px solid var(--line-2)" },
+      holForm,
+      semHol.length ? h("details", { class: "adv", style: "margin:10px 0 4px" }, h("summary", {}, `Najbliższe święta (${semHol.length})`),
+        h("div", { class: "row" }, semHol.map((x) => h("span", { class: "pill", title: x.name }, `${shortDate(x.date)} · ${x.name}`)))) : null,
+      h("div", { class: "field", style: "margin:16px 0 8px" }, "Inne dni wolne (np. dni rektorskie)"),
+      h("div", { class: "row", style: "margin-bottom:10px" }, S.data.days_off.length ? S.data.days_off.map((d, i) => h("span", { class: "pill" }, `${shortDate(d.date)}${d.note ? " · " + d.note : ""}`,
+        h("a", { href: "#", style: "color:inherit", onclick: async (e) => { e.preventDefault();
+          await api("/api/semester", "POST", { ...sem, days_off: S.data.days_off.filter((_, j) => j !== i) }); refresh(); } }, "×"))) : h("span", { class: "small faint" }, "brak")),
+      h("div", { class: "row" }, offDate, offNote, btn("Dodaj", async () => { if (!offDate.value) return;
+        await api("/api/semester", "POST", { ...sem, days_off: [...S.data.days_off, { date: offDate.value, note: offNote.value }] }); refresh(); }, "sm"))));
 }
 
-// ---------------------------------------------------------------- Ustawienia
-function renderSettings() {
+// ================================================================= USTAWIENIA
+function viewSettings() {
+  const page = h("div", { class: "page" }, head("Ustawienia"));
+  const section = (ic, title, desc, ...content) => h("div", { class: "set" },
+    h("div", {}, h("h3", { class: "row", style: "gap:8px" }, icon(ic), title), h("p", {}, desc)), h("div", {}, content));
   const st = S.data.settings;
-  const out = [h("h1", {}, "Ustawienia")];
 
-  const lang = h("form", { class: "form", onsubmit: async (e) => { e.preventDefault(); await api("/api/settings", "POST", formData(lang)); editing.lang = false; toast("Zapisano"); refresh(); } },
-    h("label", {}, "Język zajęć (domyślny)", sel("class_language", S.langs, st.class_language)),
-    h("label", {}, "W jakim języku się uczysz", sel("study_language", { pl: "polski", en: "angielski" }, st.study_language)),
-    h("label", {}, "Terminologia w lekcjach", sel("terminology", S.terminology, st.terminology)),
-    h("button", { class: "btn" }, "Zapisz"));
-  lang.addEventListener("focusin", () => (editing.lang = true));
-  out.push(h("h2", {}, "Język"), h("div", { class: "card" }, h("p", { class: "small muted", style: "margin-top:0" },
-    "Np. studia po angielsku, nauka po polsku z polskimi terminami — albo wszystko po polsku. Każdy przedmiot może to nadpisać (Plan zajęć → przedmiot → Język)."), lang));
+  const lang = h("form", { class: "form", onsubmit: async (e) => { e.preventDefault(); await api("/api/settings", "POST", formData(lang)); toast("Zapisano"); refresh(); } },
+    field("Zajęcia są prowadzone", sel("class_language", { en: "po angielsku", pl: "po polsku", auto: "w różnych językach (wykryj)" }, st.class_language)),
+    field("Uczę się", sel("study_language", { pl: "po polsku", en: "po angielsku" }, st.study_language)),
+    field("Terminy w lekcjach", sel("terminology", S.terminology, st.terminology), "wide"),
+    h("div", { class: "wide" }, h("button", { class: "btn primary sm" }, "Zapisz")));
+  page.append(section("lang", "Język", "Np. zajęcia po angielsku, a nauka po polsku z polskimi terminami — albo wszystko po polsku. Każdy przedmiot może mieć własne ustawienie.", h("div", { class: "card" }, lang)));
 
-  const imp = h("form", { class: "form", onsubmit: async (e) => { e.preventDefault(); await api("/api/settings", "POST", formData(imp)); editing.imp = false; toast("Zapisano"); refresh(); } },
-    h("label", { class: "wide" }, "Folder, do którego LocalSend zapisuje pliki (puste = Pobrane)", h("input", { name: "receive_folder", value: st.receive_folder, placeholder: S.receive_folder })),
-    h("label", {}, "„Odbieram nagrania” przez (min)", h("input", { type: "number", name: "receive_minutes", value: st.receive_minutes, min: 1, max: 240 })),
-    h("label", {}, "Tolerancja dopasowania (min)", h("input", { type: "number", name: "match_tolerance_min", value: st.match_tolerance_min, min: 0, max: 90 })),
-    h("label", { class: "inline" }, h("input", { type: "checkbox", name: "auto_transcribe", checked: st.auto_transcribe }), "Transkrybuj od razu po imporcie"),
-    h("button", { class: "btn" }, "Zapisz"));
-  imp.addEventListener("focusin", () => (editing.imp = true));
-  out.push(h("h2", {}, "Import nagrań"), h("div", { class: "card" }, imp));
+  const imp = h("form", { class: "form", onsubmit: async (e) => { e.preventDefault(); const d = formData(imp); d.receive_minutes = Number(d.receive_minutes); await api("/api/settings", "POST", d); toast("Zapisano"); refresh(); } },
+    field("Folder, do którego trafiają pliki z telefonu", h("input", { name: "receive_folder", value: st.receive_folder, placeholder: S.receive_folder }), "wide", "Puste = folder Pobrane. LocalSend zapisuje tam domyślnie."),
+    field("Odbieraj nagrania przez", sel("receive_minutes", { 10: "10 minut", 15: "15 minut", 30: "30 minut", 60: "godzinę", 120: "2 godziny" }, st.receive_minutes)),
+    h("div", { class: "wide" }, toggle("auto_transcribe", st.auto_transcribe, "Od razu zamieniaj nagrania na tekst", "Transkrypcja zaczyna się sama po dodaniu nagrania.")),
+    h("details", { class: "adv wide" }, h("summary", {}, "Zaawansowane"), h("div", { class: "form" },
+      field("Nagranie może się zacząć przed zajęciami o (min)", h("input", { type: "number", name: "match_tolerance_min", value: st.match_tolerance_min, min: 0, max: 90 })))),
+    h("div", { class: "wide" }, h("button", { class: "btn primary sm" }, "Zapisz")));
+  page.append(section("inbox", "Nagrania", "Skąd StudyFlow bierze nagrania i co z nimi robi.", h("div", { class: "card" }, imp)));
 
-  out.push(h("h2", {}, "Silnik transkrypcji (WhisperX)"), engineCard());
+  page.append(section("cpu", "Rozpoznawanie mowy", "Zamienia nagrania na tekst — na Twoim komputerze, nic nie jest wysyłane do internetu.", engineCard()));
+  page.append(section("users", "Kto mówi", "Oddziela wypowiedzi prowadzącego od pytań i komentarzy studentów.", speakersCard()));
+  page.append(section("sparkles", "Claude", "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
 
-  // folder danych + token
-  const cfg = S.config;
-  const df = h("form", { class: "form", onsubmit: async (e) => { e.preventDefault(); const d = formData(df);
-    if (d.data_dir !== S.data_dir && !confirm("Zmienić folder danych? Obecne pliki zostaną w starym folderze.")) return;
-    await api("/api/config", "POST", { data_dir: d.data_dir }); editing.df = false; toast("Zapisano"); refresh(); } },
-    h("label", { class: "wide" }, "Folder danych (przedmioty, lekcje, transkrypcje)", h("input", { name: "data_dir", value: S.data_dir })),
-    h("div", { class: "row" }, h("button", { class: "btn" }, "Zapisz"), h("button", { type: "button", class: "btn quiet", onclick: () => api("/api/open-folder", "POST", {}) }, "Otwórz folder")));
-  df.addEventListener("focusin", () => (editing.df = true));
-  out.push(h("h2", {}, "Folder danych"), h("div", { class: "card" }, df));
-
-  out.push(h("h2", {}, "Claude Code"), h("div", { class: "card" }, CLAUDE ? (CLAUDE.installed
-    ? h("dl", { class: "kv" }, h("dt", {}, "Wersja"), h("dd", {}, CLAUDE.version), h("dt", {}, "Program"), h("dd", {}, CLAUDE.path))
-    : h("div", {}, "Nie znaleziono polecenia ", h("code", {}, "claude"), ". Zainstaluj Claude Code i zaloguj się swoim kontem (potrzebna subskrypcja Claude do lekcji i Remote Control).")) : "…"));
-  out.push(h("p", { class: "small muted" }, `StudyFlow ${S.version}`));
-  return out;
+  const df = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault(); const d = formData(df);
+    if (d.project_name && S.project && d.project_name !== S.project.name) { await api("/api/config", "POST", { project_name: d.project_name }); toast("Zapisano"); }
+    if (d.data_dir === S.data_dir) { refresh(); return; }
+    if (!(await ask("Zmienić folder?", "Obecne przedmioty i lekcje zostaną w starym folderze — StudyFlow zacznie korzystać z nowego.", "Zmień"))) return;
+    await api("/api/config", "POST", { data_dir: d.data_dir }); toast("Zapisano"); refresh(); } },
+    S.project ? field("Nazwa projektu", h("input", { name: "project_name", value: S.project.name })) : null,
+    field("Folder", h("input", { name: "data_dir", value: S.data_dir })),
+    h("div", { class: "row" }, h("button", { class: "btn sm" }, "Zapisz"), btn("Otwórz folder", () => api("/api/open-folder", "POST", {}), "ghost sm", "folder"),
+      btn("Inne projekty…", () => api("/api/launcher", "POST").then(() => toast("Otwieram listę projektów…")), "ghost sm", "layers")));
+  page.append(section("folder", "Projekt", "Ten projekt to niezależny folder z całą nauką. Inne projekty (np. kolejny semestr) otwierasz w osobnych oknach.", h("div", { class: "card" }, df)));
+  page.append(section("refresh", "Kopie zapasowe", "Robią się same: raz dziennie i zawsze przed aktualizacją StudyFlow. Leżą poza folderem aplikacji, więc aktualizacja ich nie usunie.", backupsCard()));
+  page.append(h("p", { class: "small faint", style: "text-align:center;margin-top:30px" }, `StudyFlow ${S.version} · działa lokalnie na tym komputerze`));
+  return page;
 }
+let BACKUPS = null;
+const REASONS = { codzienna: "codzienna", reczna: "ręczna", "przed-przywroceniem": "przed przywróceniem", "pierwsza-kopia": "pierwsza kopia" };
+const reasonText = (r) => REASONS[r] || (r.startsWith("przed-wersja-") ? "przed aktualizacją do " + r.slice(13) : r);
+const fmtSize = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1e3)) + " kB");
+const fmtWhen = (iso) => { const d = iso.slice(0, 10); const t = iso.slice(11, 16); return (d === S.today ? "dziś" : shortDate(d)) + ", " + t; };
+function backupsCard() {
+  const box = h("div", { class: "card" }, statusRow(true, "Sprawdzam…", null, "loader"));
+  const fill = () => {
+    const b = BACKUPS, items = b.items;
+    const opts = h("form", { class: "stack", "data-autosave": "" }, toggle("backup_recordings", !!S.data.settings.backup_recordings, "Kopiuj też nagrania audio",
+      "Zajmuje dużo miejsca. Bez tego kopia ma transkrypcje, lekcje, plan i ustawienia."));
+    opts.addEventListener("change", async () => { await api("/api/settings", "POST", formData(opts)); toast("Zapisano"); refresh(); });
+    const dir = h("form", { class: "row", onsubmit: async (e) => { e.preventDefault(); await api("/api/config", "POST", { backup_dir: dir.backup_dir.value }); BACKUPS = null; toast("Zapisano"); render(true); } },
+      h("input", { name: "backup_dir", value: S.config.backup_dir || "", placeholder: b.root, style: "flex:1" }), h("button", { class: "btn sm" }, "Zapisz"));
+    box.replaceChildren(
+      items.length ? statusRow(true, `Ostatnia kopia: ${fmtWhen(items[0].created)}`, `${plural(items.length, "kopia", "kopie", "kopii")} · najstarsze są usuwane po 30`)
+        : statusRow(false, "Nie ma jeszcze kopii", "Pierwsza zrobi się sama — albo kliknij „Zrób kopię teraz”."),
+      h("div", { class: "row", style: "margin:16px 0" },
+        btn("Zrób kopię teraz", async (e) => { e.currentTarget.disabled = true; await api("/api/backups", "POST"); BACKUPS = null; toast("Kopia gotowa"); render(true); }, "primary sm", "check"),
+        btn("Pokaż folder", () => api("/api/open-folder", "POST", { which: "backups" }), "ghost sm", "folder")),
+      items.length ? h("div", {}, items.slice(0, 5).map((x) => h("div", { class: "backup-row" },
+        h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, fmtWhen(x.created)), h("div", { class: "small muted" }, `${reasonText(x.reason)} · ${fmtSize(x.size)}`)),
+        btn("Przywróć", async () => {
+          if (!(await ask("Przywrócić tę kopię?", `Pliki projektu wrócą do stanu z ${fmtWhen(x.created)}. Najpierw zrobię kopię obecnego stanu, więc zawsze możesz to cofnąć.`, "Przywróć"))) return;
+          const r = await api("/api/backups/restore", "POST", { name: x.name }); BACKUPS = null; toast(`Przywrócono ${plural(r.restored, "plik", "pliki", "plików")}`); refresh(); render(true); }, "ghost sm")))) : null,
+      h("details", { class: "adv" }, h("summary", {}, "Zaawansowane"), h("div", { class: "stack" }, opts,
+        field("Folder na kopie (np. OneDrive albo dysk zewnętrzny)", dir, "", "Puste = folder ustawień StudyFlow w profilu użytkownika."))));
+  };
+  if (BACKUPS) fill();
+  api("/api/backups").then((d) => { const changed = JSON.stringify(d) !== JSON.stringify(BACKUPS); BACKUPS = d; if (changed && box.isConnected) fill(); }).catch(() => {});
+  return box;
+}
+const statusRow = (ok, title, sub, ic) => h("div", { class: "status" }, h("div", { class: "ic" + (ok ? "" : " warn") }, icon(ic || (ok ? "check" : "alert"))), h("div", {}, h("div", { style: "font-weight:600" }, title), sub ? h("div", { class: "small muted" }, sub) : null));
 function engineCard() {
   const e = ENGINE;
-  if (!e) return h("div", { class: "card" }, "Sprawdzam…");
-  const st = S.data.settings.engine;
-  const card = h("div", { class: "card stack" });
+  if (!e) return h("div", { class: "card" }, statusRow(true, "Sprawdzam…", null, "loader"));
   if (!e.installed) {
-    card.append(h("p", { style: "margin-top:0" }, "Aplikacja przychodzi bez silnika — zainstaluj go, jeśli chcesz robić transkrypcje na tym komputerze (kilka GB)."),
+    return h("div", { class: "card stack" }, statusRow(false, "Nie zainstalowano", "Silnik i model mowy to kilka GB — pobierasz je raz."),
       h("div", { class: "row" },
-        e.nvidia ? h("button", { class: "btn", onclick: () => installEngine("cuda") }, "Zainstaluj (karta NVIDIA — szybko)") : null,
-        h("button", { class: e.nvidia ? "btn quiet" : "btn", onclick: () => installEngine("cpu") }, "Zainstaluj (procesor — wolniej)")),
+        e.nvidia ? btn("Zainstaluj (karta NVIDIA — szybko)", () => installEngine("cuda"), "primary", "inbox") : null,
+        btn(e.nvidia ? "Zainstaluj bez karty graficznej" : "Zainstaluj", () => installEngine("cpu"), e.nvidia ? "ghost" : "primary", e.nvidia ? null : "inbox")),
       e.error ? h("div", { class: "small", style: "color:var(--bad)" }, e.error) : null);
-    return card;
   }
-  card.append(h("dl", { class: "kv" },
-    h("dt", {}, "WhisperX"), h("dd", {}, e.whisperx || "?"),
-    h("dt", {}, "Urządzenie"), h("dd", {}, e.cuda ? `GPU: ${e.gpu} (${e.vram_gb} GB)` : "procesor (CPU)"),
-    h("dt", {}, "Pobrane modele"), h("dd", {}, e.models.length ? e.models.join(", ") : "brak"),
-    h("dt", {}, "Podział na mówców"), h("dd", {}, e.diarization_ready ? h("span", { class: "pill ok" }, "gotowy") : h("span", { class: "pill warn" }, "nie pobrany"))));
-
-  const models = {}; for (const [k, v] of Object.entries(e.available_models)) models[k] = `${k}${e.models.includes(k) ? " ✓" : ""} — ${v}`;
-  const f = h("form", { class: "form", onsubmit: async (ev) => { ev.preventDefault(); const d = formData(f);
-    await api("/api/settings", "POST", { engine: { model: d.model, device: d.device, batch_size: d.batch_size, diarize: d.diarize, denoise: d.denoise } });
-    editing.eng = false; toast("Zapisano"); refresh(); } },
-    h("label", { class: "wide" }, "Model", sel("model", models, st.model)),
-    h("label", {}, "Urządzenie", sel("device", { auto: "automatycznie", cuda: "GPU (CUDA)", cpu: "procesor" }, st.device)),
-    h("label", {}, "Batch (mniej = mniej pamięci GPU)", h("input", { type: "number", name: "batch_size", value: st.batch_size, min: 1, max: 32 })),
-    h("label", { class: "inline" }, h("input", { type: "checkbox", name: "diarize", checked: st.diarize }), "Podział na mówców"),
-    h("label", { class: "inline" }, h("input", { type: "checkbox", name: "denoise", checked: st.denoise }), "Odszumianie (słaba akustyka)"),
-    h("div", { class: "row wide" }, h("button", { class: "btn" }, "Zapisz"),
-      h("button", { type: "button", class: "btn ghost", onclick: () => api("/api/engine/download", "POST", { model: f.model.value, diarize: false }).then(refresh) }, "Pobierz wybrany model")));
-  f.addEventListener("focusin", () => (editing.eng = true));
-  card.append(f);
-
-  const tok = h("form", { class: "form", onsubmit: async (ev) => { ev.preventDefault();
-    await api("/api/config", "POST", { hf_token: tok.hf_token.value }); tok.hf_token.value = ""; editing.tok = false; toast("Zapisano token"); refresh(); } },
-    h("label", { class: "wide" }, `Token Hugging Face ${S.config.hf_token_set ? "(zapisany: " + S.config.hf_token + ")" : "(brak)"}`,
-      h("input", { name: "hf_token", type: "password", autocomplete: "off", placeholder: "hf_…" })),
-    h("div", { class: "row wide" }, h("button", { class: "btn quiet" }, "Zapisz token"),
-      h("button", { type: "button", class: "btn ghost", disabled: !S.config.hf_token_set, onclick: () => api("/api/engine/download", "POST", { model: f.model.value, diarize: true }).then(refresh) }, "Pobierz model podziału na mówców")));
-  tok.addEventListener("focusin", () => (editing.tok = true));
-  card.append(h("details", { open: !e.diarization_ready }, h("summary", {}, "Podział na mówców — jak włączyć (jednorazowo)"),
-    h("ol", { class: "small" },
-      h("li", {}, "Załóż darmowe konto na ", h("a", { href: "https://huggingface.co/join", target: "_blank" }, "huggingface.co"), "."),
-      h("li", {}, "Wejdź na ", h("a", { href: "https://huggingface.co/pyannote/speaker-diarization-community-1", target: "_blank" }, "pyannote/speaker-diarization-community-1"), " i zaakceptuj warunki."),
-      h("li", {}, "Utwórz token (typ „Read”) w ", h("a", { href: "https://huggingface.co/settings/tokens", target: "_blank" }, "ustawieniach tokenów"), " i wklej poniżej."),
-      h("li", {}, "Kliknij „Pobierz model podziału na mówców”.")), tok));
-  card.append(h("div", { class: "row" }, h("button", { class: "btn quiet", onclick: async () => { ENGINE = await api("/api/status/engine?refresh=true"); render(); } }, "Sprawdź ponownie")));
-  return card;
+  const st = S.data.settings.engine;
+  const models = {};
+  for (const k of Object.keys(e.available_models)) models[k] = `${MODEL_LABELS[k] || k}${e.models.includes(k) ? "" : " — do pobrania"}`;
+  const f = h("form", { class: "stack", onsubmit: async (ev) => { ev.preventDefault(); const d = formData(f);
+    await api("/api/settings", "POST", { engine: { model: d.model, denoise: d.denoise, device: d.device, batch_size: d.batch_size } });
+    if (!e.models.includes(d.model)) { await api("/api/engine/download", "POST", { model: d.model, diarize: false }); toast("Zapisano — pobieram model (postęp po lewej)", 6000); }
+    else toast("Zapisano");
+    refresh(); } },
+    field("Jakość", sel("model", models, st.model)),
+    toggle("denoise", st.denoise, "Poprawiaj słabą akustykę", "Odszumianie i wyrównanie głośności przed rozpoznawaniem."),
+    h("details", { class: "adv" }, h("summary", {}, "Zaawansowane"), h("div", { class: "form" },
+      field("Urządzenie", sel("device", { auto: "automatycznie", cuda: "karta graficzna", cpu: "procesor" }, st.device)),
+      field("Rozmiar paczki (mniej = mniej pamięci)", h("input", { type: "number", name: "batch_size", value: st.batch_size, min: 1, max: 32 })),
+      h("div", { class: "wide small muted" }, `WhisperX ${e.whisperx || "?"} · modele: ${e.models_dir}`),
+      h("div", { class: "wide" }, btn("Sprawdź ponownie", async () => { ENGINE = await api("/api/status/engine?refresh=true"); render(true); }, "ghost sm", "refresh")))),
+    h("div", {}, h("button", { class: "btn primary sm" }, "Zapisz")));
+  return h("div", { class: "card stack" },
+    statusRow(true, "Gotowe", e.cuda ? `Karta graficzna ${e.gpu}${e.vram_gb ? ` (${e.vram_gb} GB)` : ""}` : "Procesor — działa, ale wolniej"), f);
+}
+function speakersCard() {
+  const e = ENGINE;
+  if (!e || !e.installed) return h("div", { class: "card" }, h("p", { class: "lead", style: "margin:0" }, "Najpierw zainstaluj rozpoznawanie mowy."));
+  const st = S.data.settings.engine;
+  if (e.diarization_ready) {
+    const f = h("form", { class: "stack", "data-autosave": "" }, toggle("diarize", st.diarize, "Rozpoznawaj, kto mówi", "Transkrypcje oznaczą „Prowadzący” i „Student 1, 2…”."));
+    f.addEventListener("change", async () => { await api("/api/settings", "POST", { engine: { diarize: formData(f).diarize } }); toast("Zapisano"); refresh(); });
+    return h("div", { class: "card stack" }, statusRow(true, "Gotowe"), f);
+  }
+  const tok = h("form", { class: "row", onsubmit: async (ev) => { ev.preventDefault();
+    await api("/api/config", "POST", { hf_token: tok.hf_token.value }); tok.hf_token.value = ""; toast("Zapisano token"); refresh(); } },
+    h("input", { name: "hf_token", type: "password", autocomplete: "off", placeholder: S.config.hf_token_set ? "token zapisany — wklej nowy, żeby zmienić" : "wklej token (hf_…)", style: "flex:1" }),
+    h("button", { class: "btn sm" }, "Zapisz token"));
+  const ext = (href, label) => h("a", { href, target: "_blank", rel: "noopener" }, label);
+  return h("div", { class: "card" },
+    statusRow(false, "Wyłączone", "Jednorazowa konfiguracja, ok. 5 minut. Bez tego transkrypcje działają, tylko bez podziału na osoby."),
+    h("ol", { class: "ol" },
+      h("li", {}, "Załóż darmowe konto na ", ext("https://huggingface.co/join", "huggingface.co"), "."),
+      h("li", {}, "Otwórz ", ext("https://huggingface.co/pyannote/speaker-diarization-community-1", "stronę modelu"), " i zaakceptuj warunki."),
+      h("li", {}, "Utwórz token typu „Read” w ", ext("https://huggingface.co/settings/tokens", "ustawieniach konta"), " i wklej go poniżej."),
+      h("li", {}, "Kliknij „Pobierz”.")),
+    tok,
+    h("div", { style: "margin-top:12px" }, btn("Pobierz", () => api("/api/engine/download", "POST", { model: st.model, diarize: true }).then(() => { toast("Pobieram — postęp po lewej", 5000); refresh(); }), "primary sm", "inbox", { disabled: !S.config.hf_token_set })));
+}
+function claudeCard() {
+  if (!CLAUDE) return h("div", { class: "card" }, statusRow(true, "Sprawdzam…", null, "loader"));
+  if (!CLAUDE.installed) return h("div", { class: "card stack" }, statusRow(false, "Nie znaleziono Claude Code", "Zainstaluj go i zaloguj się swoim kontem — potrzebna subskrypcja Claude."),
+    h("div", {}, h("a", { class: "btn sm", href: "https://claude.com/claude-code", target: "_blank", rel: "noopener" }, icon("external"), "Jak zainstalować")));
+  return h("div", { class: "card stack" }, statusRow(true, "Połączono", `Claude Code ${CLAUDE.version || ""}`.trim()),
+    h("div", { class: "row" }, btn("Claude na telefonie", phoneDialog, "", "phone")));
 }
 async function installEngine(variant) {
-  if (!confirm(`Zainstalować silnik (${variant === "cuda" ? "GPU" : "CPU"})? Pobierze kilka GB do ${ENGINE.engine_dir}.`)) return;
+  if (!(await ask("Zainstalować rozpoznawanie mowy?", `Pobiorę ok. ${variant === "cuda" ? "5" : "2"} GB. Możesz w tym czasie korzystać z aplikacji — postęp zobaczysz po lewej.`, "Zainstaluj"))) return;
   await api("/api/engine/install", "POST", { variant }); refresh();
 }
 
-// ---------------------------------------------------------------- zadania (prawy dolny róg)
-function renderJobs() {
-  const box = document.getElementById("jobs");
-  const now = Date.now() / 1000;
-  const jobs = S.jobs.filter((j) => ["queued", "running"].includes(j.status) || (j.finished && now - j.finished < 25) || (j.status === "error" && now - j.finished < 600));
-  box.replaceChildren(...jobs.slice(0, 5).map((j) => {
-    const indet = j.status === "running" && (j.progress == null);
-    const icon = { queued: "⏳", running: "⚙️", done: "✅", error: "⚠️", cancelled: "✖" }[j.status];
-    return h("div", { class: "job" },
-      h("div", { class: "row between" }, h("span", { class: "t" }, `${icon} ${j.title}`),
-        h("span", { class: "row" },
-          h("a", { href: "#", class: "small", onclick: (e) => { e.preventDefault(); showJob(j.id); } }, "log"),
-          ["queued", "running"].includes(j.status) ? h("a", { href: "#", class: "small", onclick: (e) => { e.preventDefault(); if (confirm("Anulować?")) api(`/api/jobs/${j.id}/cancel`, "POST").then(refresh); } }, "anuluj") : null)),
-      h("div", { class: "s" }, j.stage),
-      ["queued", "running"].includes(j.status) ? h("div", { class: "progress" + (indet ? " indet" : "") }, h("i", { style: { width: `${Math.round((j.progress || 0) * 100)}%` } })) : null);
-  }));
+// ================================================================= DIALOGI
+function subjectDialog(s) {
+  const isNew = !s;
+  s = s || { name: "", color: S.palette[S.data.subjects.length % S.palette.length], class_language: "", study_language: "", terminology: "", glossary: "" };
+  const color = h("input", { type: "hidden", name: "color", value: s.color });
+  const sw = h("div", { class: "swatches" }, S.palette.map((c) => h("button", { type: "button", class: c === s.color ? "on" : "", style: { background: c }, title: c,
+    onclick: (e) => { color.value = c; sw.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.currentTarget)); } })));
+  const inherit = (o) => ({ "": "jak w ustawieniach", ...o });
+  const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
+    const out = await api("/api/subjects", "POST", { ...formData(f), id: s.id }); closeModal(); toast("Zapisano"); await refresh();
+    if (isNew) go("#przedmiot/" + out.id); } },
+    field("Nazwa", h("input", { name: "name", value: s.name, placeholder: "np. Fizyka", required: true })),
+    h("div", { class: "field" }, "Kolor", sw, color),
+    h("details", { class: "adv", open: !isNew && !!(s.class_language || s.study_language || s.terminology || s.glossary) }, h("summary", {}, "Język i słowa kluczowe"),
+      h("div", { class: "form" },
+        field("Zajęcia są prowadzone", sel("class_language", inherit({ en: "po angielsku", pl: "po polsku", auto: "w różnych językach" }), s.class_language)),
+        field("Uczę się", sel("study_language", inherit({ pl: "po polsku", en: "po angielsku" }), s.study_language)),
+        field("Terminy w lekcjach", sel("terminology", inherit(S.terminology), s.terminology), "wide"),
+        field("Słowa kluczowe", h("textarea", { name: "glossary", placeholder: "np. Schrödinger, eigenvalue, Hamiltonian" }, s.glossary || ""), "wide",
+          "Nazwiska, terminy, wzory — pomagają poprawnie rozpoznać mowę i napisać lekcje."))),
+    acts(isNew ? null : btn("Usuń przedmiot", async () => {
+      if (!(await ask(`Usunąć „${s.name}”?`, "Przedmiot zniknie z planu. Pliki (nagrania, transkrypcje, lekcje) zostaną na dysku.", "Usuń", true))) return;
+      await api(`/api/subjects/${s.id}`, "DELETE"); toast("Usunięto"); go("#przedmioty"); refresh(); }, "ghost danger left", "trash"),
+      btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, isNew ? "Dodaj przedmiot" : "Zapisz")));
+  modal(h("h2", {}, isNew ? "Nowy przedmiot" : "Ustawienia przedmiotu"), isNew ? h("p", { class: "lead" }, "Godziny zajęć dodasz potem w planie.") : null, f);
 }
-async function showJob(id) {
+function scheduleDialog(e, preset = {}) {
+  const isNew = !e;
+  e = e || { subject: S.data.subjects[0]?.id, kind: "wyklad", weekday: 0, start: "08:00", end: "09:30", room: "", weeks: "all", ...preset };
+  const days = {}; WEEKDAYS.forEach((d, i) => (days[i] = cap(d)));
+  const f = h("form", { class: "form", style: "grid-template-columns:1fr 1fr", onsubmit: async (ev) => { ev.preventDefault();
+    await api("/api/schedule", "POST", { ...formData(f), id: e.id }); closeModal(); toast("Zapisano"); refresh(); } },
+    field("Przedmiot", sel("subject", subjectOptions(false), e.subject)),
+    field("Rodzaj zajęć", sel("kind", S.kinds, e.kind)),
+    field("Dzień", sel("weekday", days, String(e.weekday))),
+    field("Tygodnie", sel("weeks", { all: "co tydzień", odd: "nieparzyste", even: "parzyste" }, e.weeks)),
+    field("Od", h("input", { type: "time", name: "start", value: e.start, required: true })),
+    field("Do", h("input", { type: "time", name: "end", value: e.end, required: true })),
+    field("Sala (opcjonalnie)", h("input", { name: "room", value: e.room }), "wide"),
+    h("div", { class: "wide" }, acts(isNew ? null : btn("Usuń z planu", async () => { await api(`/api/schedule/${e.id}`, "DELETE"); closeModal(); refresh(); }, "ghost danger left", "trash"),
+      btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, "Zapisz"))));
+  modal(h("h2", {}, isNew ? "Nowe zajęcia" : "Zajęcia"), f);
+}
+function eventDialog(e, sid) {
+  const isNew = !e;
+  e = e || { subject: sid || S.data.subjects[0]?.id, kind: "kolokwium", date: S.today, time: "", title: "", notes: "" };
+  const f = h("form", { class: "form", style: "grid-template-columns:1fr 1fr", onsubmit: async (ev) => { ev.preventDefault();
+    await api("/api/events", "POST", { ...formData(f), id: e.id }); closeModal(); toast("Zapisano"); refresh(); } },
+    field("Przedmiot", sel("subject", subjectOptions(false), e.subject)),
+    field("Rodzaj", sel("kind", S.event_kinds, e.kind)),
+    field("Data", h("input", { type: "date", name: "date", value: e.date, required: true })),
+    field("Godzina (opcjonalnie)", h("input", { type: "time", name: "time", value: e.time })),
+    field("Tytuł", h("input", { name: "title", value: e.title, placeholder: "np. Kolokwium 1 — kinematyka" }), "wide"),
+    field("Notatki", h("textarea", { name: "notes", placeholder: "Zakres materiału, sala, co można mieć ze sobą…" }, e.notes), "wide", "Claude bierze to pod uwagę, przygotowując lekcje."),
+    h("div", { class: "wide" }, acts(isNew ? null : btn("Usuń", async () => { await api(`/api/events/${e.id}`, "DELETE"); closeModal(); refresh(); }, "ghost danger left", "trash"),
+      btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, "Zapisz"))));
+  modal(h("h2", {}, isNew ? "Nowy termin" : "Termin"), f);
+}
+function lessonDialog(sid, kind) {
+  const recs = S.data.recordings.filter((r) => r.subject === sid && r.kind === kind && r.transcript).sort((a, b) => (b.start || "").localeCompare(a.start || ""));
+  const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
+    const transcripts = [...f.querySelectorAll("input[name=t]:checked")].map((x) => x.value);
+    if (!transcripts.length) { toast("Zaznacz co najmniej jedno nagranie"); return; }
+    await api("/api/claude/lesson", "POST", { subject: sid, kind, transcripts, extra: f.extra.value });
+    closeModal(); toast("Claude przygotowuje lekcje — postęp widać po lewej.", 6000); refresh(); } },
+    h("div", { class: "checks" }, recs.map((r) => h("label", {}, h("input", { type: "checkbox", name: "t", value: r.transcript, checked: !r.lessons_made }),
+      h("span", { class: "grow" }, `${cap(plDate(r.start))}, ${fmtTime(r.start)}`, h("span", { class: "muted small" }, " · " + fmtDur(r.duration))),
+      r.lessons_made ? h("span", { class: "pill ok" }, icon("check"), "lekcje są") : h("span", { class: "pill acc" }, "nowe")))),
+    field("Dodatkowe życzenia (opcjonalnie)", h("textarea", { name: "extra", placeholder: "np. skup się na zadaniach obliczeniowych; za tydzień kolokwium z tego działu" })),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, icon("sparkles"), "Zrób lekcje")));
+  modal(h("h2", {}, `Lekcje · ${subjName(sid)}, ${kindName(kind).toLowerCase()}`),
+    h("p", { class: "lead" }, "Claude przeczyta zaznaczone transkrypcje i przygotuje lekcje, ściągę i słowniczek. Korzysta z limitu Twojej subskrypcji Claude."), f);
+}
+function phoneDialog() {
+  modal(h("h2", {}, "Claude na telefonie"),
+    h("p", { class: "lead" }, "Rozmawiaj o materiale z dowolnego miejsca — także o kilku przedmiotach naraz."),
+    h("ol", { class: "ol" },
+      h("li", {}, "Kliknij „Połącz”. Otworzy się okno konsoli z Claude — nie zamykaj go."),
+      h("li", {}, "Na telefonie otwórz aplikację Claude i przejdź do zakładki Code."),
+      h("li", {}, "Wybierz sesję „StudyFlow” i zacznij rozmowę. Komputer musi być włączony.")),
+    h("p", { class: "small muted" }, "Rozmowy otwarte przyciskiem „Rozmowa z Claude” przy przedmiocie też są widoczne na telefonie."),
+    acts(btn("Anuluj", closeModal, "ghost"), btn("Połącz", async () => { await api("/api/claude/remote", "POST"); closeModal(); toast("Gotowe — na telefonie: Claude → Code → StudyFlow", 7000); }, "primary", "phone")));
+}
+async function jobDialog(id) {
   const j = await api(`/api/jobs/${id}`);
-  modal(h("h2", { style: "margin-top:0" }, j.title), h("p", { class: "small muted" }, j.stage),
-    j.result && j.result.text ? h("div", { class: "card small", style: "white-space:pre-wrap" }, j.result.text) : null,
-    h("pre", { class: "log" }, (j.lines || []).join("\n")));
+  const running = ["queued", "running"].includes(j.status);
+  const cost = j.result && j.result.cost_usd ? ` · koszt ok. ${j.result.cost_usd.toFixed(2)} USD z limitu subskrypcji` : "";
+  modal(h("h2", {}, j.title),
+    h("p", { class: "lead" }, ({ queued: "Czeka w kolejce", running: j.stage || "W toku…", done: "Gotowe" + cost, error: "Nie udało się", cancelled: "Anulowano" })[j.status]),
+    j.status === "error" ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, j.stage || "Błąd")) : null,
+    j.result && j.result.text ? h("div", { class: "card small", style: "white-space:pre-wrap;max-height:220px;overflow:auto" }, j.result.text) : null,
+    h("details", { class: "adv" }, h("summary", {}, "Szczegóły techniczne"), h("div", {}, h("pre", { class: "log" }, (j.lines || []).join("\n")))),
+    acts(running ? btn("Przerwij", async () => { await api(`/api/jobs/${id}/cancel`, "POST"); closeModal(); refresh(); }, "ghost danger") : null, btn("Zamknij", closeModal, "")));
 }
 
-// ---------------------------------------------------------------- pętla
-let engineJobsRunning = 0;
+// ================================================================= PASEK BOCZNY: aktywność
+function renderActivity() {
+  const box = document.getElementById("activity");
+  const now = Date.now() / 1000;
+  const list = S.jobs.filter((j) => ["queued", "running"].includes(j.status) || (j.status === "done" && now - j.finished < 20) || (j.status === "error" && now - j.finished < 900));
+  box.replaceChildren(...list.slice(0, 4).map((j) => {
+    const [label, ic] = JOB_KIND[j.kind] || ["Zadanie", "info"];
+    const sub = j.title.includes(": ") ? j.title.split(": ").slice(1).join(": ") : j.title;
+    const running = j.status === "running", queued = j.status === "queued";
+    const indet = running && j.progress == null;
+    return h("div", { class: "job " + j.status, title: j.stage || "", onclick: () => jobDialog(j.id) },
+      h("div", { class: "t" }, icon(running ? "loader" : queued ? "clock" : j.status === "done" ? "check" : j.status === "error" ? "alert" : ic, running ? "spin" : ""),
+        j.status === "error" ? "Błąd: " + label.toLowerCase() : label),
+      h("div", { class: "s" }, sub),
+      running || queued ? h("div", { class: "progress" + (indet || queued ? " indet" : "") }, h("i", { style: { width: `${Math.round((j.progress || 0) * 100)}%` } })) : null);
+  }));
+}
+
+// ================================================================= RENDER + PĘTLA
+const VIEWS = { dzis: viewToday, przedmioty: viewSubjects, przedmiot: viewSubject, nagrania: viewRecordings, plan: viewPlan, ustawienia: viewSettings, czytaj: viewReader };
+function parseRoute() {
+  const raw = (location.hash || "#dzis").slice(1) || "dzis";
+  const [view, ...rest] = raw.split("/");
+  return { view: VIEWS[view] ? view : "dzis", args: rest.map((x) => { try { return decodeURIComponent(x); } catch { return x; } }), raw };
+}
+function stateSig() {
+  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status),
+    ENGINE && [ENGINE.installed, ENGINE.models, ENGINE.diarization_ready, ENGINE.error], CLAUDE && CLAUDE.installed]);
+}
+function render(force) {
+  if (!S) return;
+  const r = parseRoute();
+  document.querySelectorAll("#nav a, .nav-bottom a").forEach((a) => a.classList.toggle("on",
+    r.view === "czytaj" ? (r.raw === "czytaj/index.html" ? a.dataset.view === "czytaj" : a.dataset.view === "przedmioty")
+      : a.dataset.view === r.view || (r.view === "przedmiot" && a.dataset.view === "przedmioty")));
+  const un = S.data.recordings.filter((x) => x.status === "unassigned").length;
+  const badge = document.getElementById("count-unassigned");
+  badge.hidden = !un; badge.textContent = un;
+  renderActivity();
+  if (S.project) {
+    document.getElementById("proj-name").textContent = S.project.name;
+    document.getElementById("proj-dot").style.background = S.project.color;
+    document.title = `${S.project.name} — StudyFlow`;
+  }
+  const left = document.getElementById("rc-left");
+  if (left && S.receive.active) left.textContent = leftText();
+
+  const main = document.getElementById("main");
+  const sig = stateSig();
+  const same = rendered.key === r.raw;
+  if (!force && same && (r.view === "czytaj" || rendered.sig === sig)) return;
+  if (!force && same) {
+    const a = document.activeElement;
+    if (main.querySelector("form[data-dirty]") || (a && main.contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName))) return; // nie przerywamy pisania
+  }
+  const scroll = main.scrollTop;
+  main.replaceChildren(VIEWS[r.view](r));
+  main.scrollTop = same ? scroll : 0;
+  rendered = { key: r.raw, sig };
+}
+let engineJobs = 0;
 async function refresh() {
-  try { S = await api("/api/state"); } catch { return; /* serwer chwilowo niedostępny */ }
-  const running = S.jobs.filter((j) => ["engine", "download"].includes(j.kind) && ["queued", "running"].includes(j.status)).length;
-  if (running < engineJobsRunning) refreshStatus();
-  engineJobsRunning = running;
+  try { S = await api("/api/state"); } catch { return; }
+  const n = S.jobs.filter((j) => ["engine", "download"].includes(j.kind) && ["queued", "running"].includes(j.status)).length;
+  if (n < engineJobs) refreshStatus();
+  engineJobs = n;
   render();
 }
 async function refreshStatus() {
-  try { ENGINE = await api("/api/status/engine"); } catch {}
-  try { CLAUDE = await api("/api/status/claude"); } catch {}
+  try { ENGINE = await api("/api/status/engine"); } catch { /* później */ }
+  try { CLAUDE = await api("/api/status/claude"); } catch { /* później */ }
   render();
 }
-document.getElementById("modal").addEventListener("close", () => { editing = {}; });
-window.addEventListener("hashchange", () => { tab = (location.hash || "#dzis").slice(1); render(); });
+
+// ikony w statycznym HTML
+document.querySelectorAll("i[data-icon]").forEach((el) => el.replaceWith(icon(el.dataset.icon)));
+document.getElementById("nav-phone").addEventListener("click", (e) => { e.preventDefault(); phoneDialog(); });
+document.getElementById("modal-x").addEventListener("click", closeModal);
+document.getElementById("proj-switch").addEventListener("click", () => api("/api/launcher", "POST").then(() => toast("Otwieram listę projektów — wybrany projekt otworzy się w osobnym oknie.", 6000)));
+window.addEventListener("hashchange", () => render(true));
+// formularz z niezapisanymi zmianami nie jest odświeżany w tle
+const markDirty = (e) => { const f = e.target.form; if (f && !f.hasAttribute("data-autosave")) f.setAttribute("data-dirty", ""); };
+document.getElementById("main").addEventListener("input", markDirty);
+document.getElementById("main").addEventListener("change", markDirty);
+document.getElementById("main").addEventListener("submit", (e) => e.target.removeAttribute("data-dirty"), true);
+// nagrania można upuścić w dowolnym miejscu okna
+document.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
+document.addEventListener("drop", (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); upload(e.dataTransfer.files); } });
+// lekcje robione ręcznie w rozmowie z Claude: odśwież listę lekcji w widoku przedmiotu
+setInterval(() => {
+  const box = document.querySelector("[data-class]");
+  if (!box) return;
+  const key = box.dataset.class;
+  loadClass(key).then((changed) => { if (changed) render(true); });
+}, 8000);
+
 refresh(); refreshStatus();
 setInterval(refresh, 2000);
 setInterval(refreshStatus, 30000);

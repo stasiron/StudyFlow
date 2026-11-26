@@ -3,17 +3,19 @@ instalacja silnika i pobieranie modeli."""
 from __future__ import annotations
 
 import json
+import os
 import logging
 import queue
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from . import engine
-from .config import MODELS_DIR
+from .config import LOCAL_DIR, MODELS_DIR
 from .media import NO_WINDOW
 from .store import KINDS, get_store, new_id
 
@@ -152,6 +154,43 @@ def enqueue_transcription(rid: str) -> Job | None:
     return job
 
 
+@contextmanager
+def gpu_lock(job: Job):
+    """Jedna transkrypcja naraz na całym komputerze — także gdy otwartych jest kilka projektów
+    (każdy w swoim procesie). Karta graficzna nie zmieści dwóch modeli large-v3."""
+    LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    f = open(LOCAL_DIR / "transkrypcja.lock", "a+b")  # noqa: SIM115
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt  # noqa: PLC0415
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl  # noqa: PLC0415
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if job.status == "cancelled":
+                    raise RuntimeError("Anulowano") from None
+                if job.stage != "Czeka na transkrypcję w innym projekcie":
+                    job.stage = "Czeka na transkrypcję w innym projekcie"
+                    job.progress = None
+                    _changed()
+                time.sleep(3)
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt  # noqa: PLC0415
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        f.close()
+
+
 def _transcribe(job: Job):
     store = get_store()
     rid = job.meta["recording"]
@@ -186,8 +225,6 @@ def _transcribe(job: Job):
     if eng.get("denoise", True):
         cmd.append("--denoise")
 
-    store.update_recording(rid, status="transcribing")
-    _changed()
     done: dict = {}
 
     def on_line(line: str):
@@ -211,7 +248,10 @@ def _transcribe(job: Job):
         else:
             job.log(line)
 
-    code = _run_proc(job, cmd, env=engine.worker_env(), on_line=on_line)
+    with gpu_lock(job):
+        store.update_recording(rid, status="transcribing")
+        _changed()
+        code = _run_proc(job, cmd, env=engine.worker_env(), on_line=on_line)
     if job.status == "cancelled":
         return
     if code != 0 or "md" not in done:

@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from .holidays import holiday_name
+
 
 def parse_date(s: str | None) -> date | None:
     if not s:
@@ -39,6 +41,8 @@ def entry_happens_on(entry: dict[str, Any], d: date, data: dict[str, Any]) -> bo
     if s_end and d > s_end:
         return False
     if any(off.get("date") == d.isoformat() for off in data.get("days_off", [])):
+        return False
+    if holiday_name(d, data.get("settings", {}).get("polish_holidays", True)):
         return False
     weeks = entry.get("weeks", "all")
     if weeks in ("odd", "even"):

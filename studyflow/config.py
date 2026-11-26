@@ -60,13 +60,20 @@ def default_downloads_dir() -> Path:
 
 @dataclass
 class AppConfig:
-    data_dir: str = field(default_factory=lambda: str(default_data_dir()))
+    data_dir: str = field(default_factory=lambda: str(default_data_dir()))  # projekt domyślny (starsze wersje)
     hf_token: str = ""
     port: int = 8765
+    # niezależne projekty nauki: {id, name, path, color, last_opened}
+    projects: list = field(default_factory=list)
+    backup_dir: str = ""  # puste = %APPDATA%/StudyFlow/kopie
 
     @property
     def data_path(self) -> Path:
-        return Path(self.data_dir).expanduser()
+        proj = active_project()
+        return Path(proj["path"] if proj else self.data_dir).expanduser()
+
+    def project(self, pid: str) -> dict | None:
+        return next((p for p in self.projects if p["id"] == pid), None)
 
     def public(self) -> dict:
         d = asdict(self)
@@ -77,12 +84,23 @@ class AppConfig:
 
 _lock = threading.Lock()
 _config: AppConfig | None = None
+_loaded_mtime = 0.0
+
+
+def _mtime() -> float:
+    try:
+        return CONFIG_FILE.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def load_config() -> AppConfig:
-    global _config
+    """Konfiguracja jest współdzielona przez okna kilku projektów (osobne procesy),
+    więc wczytujemy ją ponownie, gdy inny proces ją zmienił."""
+    global _config, _loaded_mtime
     with _lock:
-        if _config is None:
+        if _config is None or _mtime() != _loaded_mtime:
+            _loaded_mtime = _mtime()
             cfg = AppConfig()
             if CONFIG_FILE.exists():
                 try:
@@ -96,11 +114,82 @@ def load_config() -> AppConfig:
         return _config
 
 
+def _slug(text: str) -> str:
+    import re  # noqa: PLC0415
+    import unicodedata  # noqa: PLC0415
+    text = unicodedata.normalize("NFKD", text.replace("ł", "l").replace("Ł", "L"))
+    text = re.sub(r"[^a-z0-9]+", "-", text.encode("ascii", "ignore").decode("ascii").lower()).strip("-")
+    return text or "projekt"
+
+
+PROJECT_COLORS = ["#4f5fe0", "#2e9d6a", "#c2861a", "#8a55c9", "#d9534f", "#1f8fa8", "#c4487f"]
+_active_id: str | None = None
+
+
+def set_active_project(pid: str | None) -> None:
+    global _active_id
+    _active_id = pid
+
+
+def active_project() -> dict | None:
+    if not _active_id or _config is None:
+        return None
+    return next((p for p in _config.projects if p["id"] == _active_id), None)
+
+
+def ensure_projects() -> AppConfig:
+    """Starsze wersje miały jeden folder danych — zamieniamy go w pierwszy projekt."""
+    cfg = load_config()
+    if not cfg.projects:
+        cfg.projects.append({"id": _slug(Path(cfg.data_dir).name), "name": "Moje studia", "path": cfg.data_dir,
+                             "color": PROJECT_COLORS[0], "last_opened": ""})
+        save_config(cfg)
+    return cfg
+
+
+def add_project(name: str, path: str) -> dict:
+    cfg = load_config()
+    path = str(Path(path).expanduser())
+    for p in cfg.projects:
+        if Path(p["path"]).expanduser() == Path(path):
+            return p
+    base, pid, i = _slug(name), _slug(name), 2
+    while cfg.project(pid):
+        pid, i = f"{base}-{i}", i + 1
+    proj = {"id": pid, "name": name.strip() or pid, "path": path,
+            "color": PROJECT_COLORS[len(cfg.projects) % len(PROJECT_COLORS)], "last_opened": ""}
+    cfg.projects.append(proj)
+    save_config(cfg)
+    return proj
+
+
+def update_project(pid: str, **changes) -> dict | None:
+    cfg = load_config()
+    proj = cfg.project(pid)
+    if proj:
+        proj.update({k: v for k, v in changes.items() if v is not None})
+        save_config(cfg)
+    return proj
+
+
+def remove_project(pid: str) -> None:
+    """Usuwa projekt tylko z listy — pliki zostają na dysku."""
+    cfg = load_config()
+    cfg.projects = [p for p in cfg.projects if p["id"] != pid]
+    save_config(cfg)
+
+
+def backup_root() -> Path:
+    cfg = load_config()
+    return Path(cfg.backup_dir).expanduser() if cfg.backup_dir else CONFIG_DIR / "kopie"
+
+
 def save_config(cfg: AppConfig) -> None:
-    global _config
+    global _config, _loaded_mtime
     with _lock:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(asdict(cfg), indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(CONFIG_FILE)
         _config = cfg
+        _loaded_mtime = _mtime()

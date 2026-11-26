@@ -29,9 +29,11 @@ $desktop = [Environment]::GetFolderPath("Desktop")
 $lnk = Join-Path $desktop "StudyFlow.lnk"
 $ws = New-Object -ComObject WScript.Shell
 $s = $ws.CreateShortcut($lnk)
-$s.TargetPath = Join-Path $App "StudyFlow.bat"
+# okno aplikacji bez konsoli (pythonw), z wlasna ikona
+$s.TargetPath = Join-Path $App ".venv\Scripts\pythonw.exe"
+$s.Arguments = "-m studyflow"
 $s.WorkingDirectory = $App
-$s.WindowStyle = 7   # zminimalizowane okno konsoli
+$s.IconLocation = (Join-Path $App "studyflow\resources\icon\studyflow.ico") + ",0"
 $s.Description = "StudyFlow - nauka z nagran zajec"
 $s.Save()
 Write-Host "Skrot: $lnk"
