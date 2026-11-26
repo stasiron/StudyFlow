@@ -23,9 +23,13 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 14.5px/1.5 var
 .brand h1 { margin: 0; font: 650 24px/1.15 var(--display); letter-spacing: -.02em; }
 .brand p { margin: 2px 0 0; color: var(--muted); }
 h2 { font: 650 12.5px/1 var(--font); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
-.list { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.list { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
 .proj { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-top: 1px solid var(--line-2); cursor: pointer; transition: background .1s; position: relative; }
-.proj:first-child { border-top: 0; }
+.proj:first-child { border-top: 0; border-radius: 13px 13px 0 0; }
+.proj:last-child { border-radius: 0 0 13px 13px; }
+.proj:only-child { border-radius: 13px; }
+.proj.menu-open { z-index: 6; }
+.menu.up { top: auto; bottom: 52px; }
 .proj:hover { background: var(--surface-2); }
 .proj .badge { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; color: #fff; font: 650 18px/1 var(--display); flex: none; }
 .proj .t { font-weight: 600; font-size: 15px; }
@@ -99,6 +103,7 @@ async function render() {
 document.addEventListener("click", async (e) => {
   const menuBtn = e.target.closest("[data-menu]");
   document.querySelectorAll(".menu").forEach((m) => m.remove());
+  document.querySelectorAll(".menu-open").forEach((p) => p.classList.remove("menu-open"));
   if (menuBtn) {
     e.stopPropagation();
     const id = menuBtn.dataset.menu;
@@ -114,7 +119,11 @@ document.addEventListener("click", async (e) => {
       if (act === "rename") { const n = prompt("Nowa nazwa projektu:"); if (n) { await api.rename(id, n); render(); } }
       if (act === "remove" && confirm("Usunąć projekt z listy? Pliki (lekcje, nagrania) zostaną na dysku — możesz go potem dodać przez „Otwórz istniejący folder”.")) { await api.remove(id); render(); }
     });
-    menuBtn.closest(".proj").append(m);
+    const row = menuBtn.closest(".proj");
+    row.classList.add("menu-open");
+    row.append(m);
+    // przy dolnej krawędzi okna menu otwiera się w górę, żeby nic nie było ucięte
+    if (m.getBoundingClientRect().bottom > window.innerHeight - 8) m.classList.add("up");
     return;
   }
   const proj = e.target.closest(".proj");

@@ -185,10 +185,15 @@ def save_subject(item: dict = Body(...)):
     clean = {k: item.get(k, "") for k in ("id", "name", "color", "class_language", "study_language",
                                           "terminology", "glossary")}
     clean["name"] = name
+    # formy zajęć (wykład, ćwiczenia, laboratorium…) wybrane przy przedmiocie
+    kinds = item.get("kinds")
+    if not isinstance(kinds, list):
+        kinds = (store.subject(clean["id"]) or {}).get("kinds", [])
+    clean["kinds"] = [k for k in KINDS if k in kinds]
     out = _upsert("subjects", clean)
     store.subject_dir(out["id"]).mkdir(parents=True, exist_ok=True)
     for k in KINDS:
-        if store.class_dir(out["id"], k).exists():
+        if k in clean["kinds"] or store.class_dir(out["id"], k).exists():
             workspace.ensure_class(store, out["id"], k)
     return out
 

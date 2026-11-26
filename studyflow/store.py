@@ -61,7 +61,7 @@ DEFAULT_DATA: dict[str, Any] = {
         },
     },
     "semester": {"name": "", "start": "", "end": ""},
-    "subjects": [],      # {id, name, color, class_language, study_language, terminology, glossary}
+    "subjects": [],      # {id, name, color, kinds, class_language, study_language, terminology, glossary}
     "schedule": [],      # {id, subject, kind, weekday(0=pon), start, end, room, weeks: all|odd|even}
     "events": [],        # {id, subject, kind, date, time, title, notes}
     "days_off": [],      # {date, note}

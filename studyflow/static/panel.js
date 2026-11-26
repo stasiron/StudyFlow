@@ -143,9 +143,25 @@ function langSummary(s) {
   const stl = { en: "po angielsku", pl: "po polsku" }[sl] || sl;
   return `Zajęcia ${cls} · nauka ${stl}`;
 }
+// formy zajęć przedmiotu: wybrane w ustawieniach + te, które są w planie lub mają nagrania
 function kindsOf(sid) {
-  const k = Object.keys(S.kinds).filter((k) => S.data.schedule.some((e) => e.subject === sid && e.kind === k) || S.data.recordings.some((r) => r.subject === sid && r.kind === k));
+  const own = (subj(sid) || {}).kinds || [];
+  const k = Object.keys(S.kinds).filter((k) => own.includes(k) || S.data.schedule.some((e) => e.subject === sid && e.kind === k) || S.data.recordings.some((r) => r.subject === sid && r.kind === k));
   return k.length ? k : ["wyklad"];
+}
+const slotText = (e) => `${WD_SHORT[e.weekday]} ${e.start}–${e.end}${e.weeks !== "all" ? (e.weeks === "odd" ? " (nieparz.)" : " (parz.)") : ""}${e.room ? " · sala " + e.room : ""}`;
+function kindPicker(selected, locked = []) {
+  return h("div", { class: "kind-pick" }, Object.entries(S.kinds).map(([k, label]) =>
+    h("label", { class: "kchip", title: locked.includes(k) ? "Ta forma jest w planie albo ma nagrania" : "" },
+      h("input", { type: "checkbox", value: k, checked: selected.includes(k) || locked.includes(k), disabled: locked.includes(k), "data-kind": "1" }), h("span", {}, label))));
+}
+const pickedKinds = (root) => [...root.querySelectorAll("input[data-kind]:checked")].map((i) => i.value);
+function usedKinds(sid) {
+  return Object.keys(S.kinds).filter((k) => S.data.schedule.some((e) => e.subject === sid && e.kind === k) || S.data.recordings.some((r) => r.subject === sid && r.kind === k));
+}
+async function addKind(s, k) {
+  await api("/api/subjects", "POST", { ...s, kinds: [...new Set([...(s.kinds || []), ...usedKinds(s.id), k])] });
+  await refresh();
 }
 function statusPill(r) {
   const [label, cls, ic] = STATUS[r.status] || [r.status, "", "info"];
@@ -322,19 +338,27 @@ function viewSubject(r) {
 
   const allKinds = [...new Set([...kinds, kind])];
   const others = Object.keys(S.kinds).filter((k) => !allKinds.includes(k));
-  const slots = S.data.schedule.filter((e) => e.subject === s.id && e.kind === kind).sort((a, b) => a.weekday - b.weekday || a.start.localeCompare(b.start));
   const recs = S.data.recordings.filter((x) => x.subject === s.id && x.kind === kind);
   const fresh = recs.filter((x) => x.status === "done" && !x.lessons_made).length;
+
+  // formy zajęć i ich miejsce w planie tygodnia
+  const slotsOf = (k) => S.data.schedule.filter((e) => e.subject === s.id && e.kind === k).sort((a, b) => a.weekday - b.weekday || a.start.localeCompare(b.start));
+  page.append(sec("Formy zajęć i plan", others.length ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); addKindDialog(s, others); } }, "+ Dodaj formę") : null),
+    h("div", { class: "card flush forms", style: "margin-bottom:26px" }, allKinds.map((k) => {
+      const sl = slotsOf(k);
+      return h("div", { class: "form-row" + (k === kind ? " on" : "") },
+        h("button", { type: "button", class: "fname", onclick: () => go(`#przedmiot/${s.id}/${k}`), title: "Pokaż nagrania i lekcje" }, kindName(k)),
+        h("div", { class: "slots" }, sl.length
+          ? sl.map((e) => h("button", { type: "button", class: "chip", title: "Zmień godziny", onclick: () => scheduleDialog(e) }, icon("clock"), slotText(e)))
+          : h("span", { class: "muted small" }, "Nie ma w planie — nie pojawi się w kalendarzu.")),
+        btn(sl.length ? "Kolejny termin" : "Dodaj do planu", () => scheduleDialog(null, { subject: s.id, kind: k }), sl.length ? "ghost sm" : "soft sm", "plus"));
+    })));
+
   page.append(h("div", { class: "row between", style: "margin-bottom:22px" },
-    h("div", { class: "row" },
-      h("div", { class: "seg" }, allKinds.map((k) => h("button", { class: k === kind ? "on" : "", onclick: () => go(`#przedmiot/${s.id}/${k}`) }, kindName(k)))),
-      others.length ? h("select", { class: "small", style: "padding:5px 8px", onchange: (e) => e.target.value && go(`#przedmiot/${s.id}/${e.target.value}`) },
-        h("option", { value: "" }, "+ inne zajęcia"), others.map((k) => h("option", { value: k }, kindName(k)))) : null),
+    h("div", { class: "seg" }, allKinds.map((k) => h("button", { class: k === kind ? "on" : "", onclick: () => go(`#przedmiot/${s.id}/${k}`) }, kindName(k)))),
     h("div", { class: "row" },
       btn("Rozmowa z Claude", () => openTerminal(s.id, kind), "", "chat", { title: "Otwiera okno rozmowy z Claude w folderze tych zajęć (widoczne też na telefonie)" }),
       btn(fresh ? `Zrób lekcje (${fresh} nowe)` : "Zrób lekcje", () => lessonDialog(s.id, kind), "primary", "sparkles", { disabled: !recs.some((x) => x.transcript) }))));
-  if (slots.length) page.append(h("p", { class: "muted", style: "margin:-10px 0 20px" }, icon("clock"), " ",
-    slots.map((e) => `${cap(WEEKDAYS[e.weekday])} ${e.start}–${e.end}${e.weeks !== "all" ? (e.weeks === "odd" ? " (nieparzyste)" : " (parzyste)") : ""}${e.room ? ", sala " + e.room : ""}`).join(" · ")));
 
   const key = s.id + "/" + kind;
   const box = h("div", { class: "cols", "data-class": key });
@@ -705,10 +729,15 @@ function subjectDialog(s) {
   const sw = h("div", { class: "swatches" }, S.palette.map((c) => h("button", { type: "button", class: c === s.color ? "on" : "", style: { background: c }, title: c,
     onclick: (e) => { color.value = c; sw.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.currentTarget)); } })));
   const inherit = (o) => ({ "": "jak w ustawieniach", ...o });
+  const locked = isNew ? [] : usedKinds(s.id);
+  const kp = kindPicker(isNew ? ["wyklad"] : (s.kinds || []), locked);
   const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
-    const out = await api("/api/subjects", "POST", { ...formData(f), id: s.id }); closeModal(); toast("Zapisano"); await refresh();
+    const kinds = pickedKinds(kp);
+    if (!kinds.length) { toast("Zaznacz przynajmniej jedną formę zajęć"); return; }
+    const out = await api("/api/subjects", "POST", { ...formData(f), id: s.id, kinds }); closeModal(); toast("Zapisano"); await refresh();
     if (isNew) go("#przedmiot/" + out.id); } },
     field("Nazwa", h("input", { name: "name", value: s.name, placeholder: "np. Fizyka", required: true })),
+    h("div", { class: "field" }, "Formy zajęć", kp, h("span", { class: "hint" }, "Godziny każdej formy ustawisz potem na stronie przedmiotu.")),
     h("div", { class: "field" }, "Kolor", sw, color),
     h("details", { class: "adv", open: !isNew && !!(s.class_language || s.study_language || s.terminology || s.glossary) }, h("summary", {}, "Język i słowa kluczowe"),
       h("div", { class: "form" },
@@ -721,7 +750,15 @@ function subjectDialog(s) {
       if (!(await ask(`Usunąć „${s.name}”?`, "Przedmiot zniknie z planu. Pliki (nagrania, transkrypcje, lekcje) zostaną na dysku.", "Usuń", true))) return;
       await api(`/api/subjects/${s.id}`, "DELETE"); toast("Usunięto"); go("#przedmioty"); refresh(); }, "ghost danger left", "trash"),
       btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, isNew ? "Dodaj przedmiot" : "Zapisz")));
-  modal(h("h2", {}, isNew ? "Nowy przedmiot" : "Ustawienia przedmiotu"), isNew ? h("p", { class: "lead" }, "Godziny zajęć dodasz potem w planie.") : null, f);
+  modal(h("h2", {}, isNew ? "Nowy przedmiot" : "Ustawienia przedmiotu"), f);
+}
+function addKindDialog(s, others) {
+  modal(h("h2", {}, "Dodaj formę zajęć"), h("p", { class: "lead" }, `Jakie jeszcze zajęcia ma ${s.name}?`),
+    h("div", { class: "stack" }, others.map((k) => btn(kindName(k), async () => {
+      closeModal(); await addKind(s, k); go(`#przedmiot/${s.id}/${k}`);
+      if (k !== "ogolny") scheduleDialog(null, { subject: s.id, kind: k });
+    }, "", "plus"))),
+    acts(btn("Anuluj", closeModal, "ghost")));
 }
 function scheduleDialog(e, preset = {}) {
   const isNew = !e;

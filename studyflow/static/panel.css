@@ -322,3 +322,21 @@ pre.log { background: var(--surface-2); border: 1px solid var(--line); border-ra
 .week .wnav { display: flex; gap: 2px; justify-content: center; padding: 8px 2px; }
 .week .wnav button { border: 0; background: transparent; color: var(--muted); font-size: 17px; line-height: 1; width: 22px; height: 24px; border-radius: 6px; cursor: pointer; }
 .week .wnav button:hover { background: var(--line-2); color: var(--ink); }
+
+/* formy zajęć przedmiotu i ich terminy w planie */
+.forms .form-row { display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-top: 1px solid var(--line-2); flex-wrap: wrap; }
+.forms .form-row:first-child { border-top: 0; }
+.forms .form-row.on { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.forms .fname { border: 0; background: transparent; padding: 0; font: inherit; font-weight: 620; color: var(--ink); cursor: pointer; min-width: 112px; text-align: left; }
+.forms .fname:hover { color: var(--accent); }
+.forms .slots { flex: 1; display: flex; gap: 6px; flex-wrap: wrap; min-width: 180px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 3px 11px 3px 8px; font: 500 13px/1.4 var(--font); cursor: pointer; }
+.chip .i { width: 14px; height: 14px; color: var(--muted); }
+.chip:hover { border-color: var(--accent); }
+.kind-pick { display: flex; gap: 8px; flex-wrap: wrap; }
+.kchip { display: inline-flex; cursor: pointer; position: relative; }
+.kchip input { position: absolute; opacity: 0; pointer-events: none; }
+.kchip span { border: 1px solid var(--line); border-radius: 999px; padding: 5px 13px; font-weight: 550; color: var(--muted); background: var(--surface); transition: all .1s; }
+.kchip input:checked + span { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); }
+.kchip input:focus-visible + span { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.kchip input:disabled + span { cursor: default; opacity: .75; }
