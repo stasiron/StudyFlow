@@ -1,0 +1,213 @@
+"""Dane nauki w folderze danych: studyflow.json + struktura katalogów."""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import threading
+import unicodedata
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from .config import default_downloads_dir, load_config
+
+KINDS: dict[str, str] = {
+    "wyklad": "Wykład",
+    "cwiczenia": "Ćwiczenia",
+    "laboratorium": "Laboratorium",
+    "ogolny": "Ogólny",
+}
+
+EVENT_KINDS: dict[str, str] = {
+    "kolokwium": "Kolokwium",
+    "egzamin": "Egzamin",
+    "termin": "Termin oddania",
+    "inne": "Inne",
+}
+
+LANGS = {"en": "angielski", "pl": "polski", "auto": "wykryj automatycznie"}
+TERMINOLOGY = {
+    "pl": "polskie terminy (angielskie w słowniczku)",
+    "en": "angielskie terminy",
+    "pl+en": "polski termin + angielski w nawiasie",
+}
+
+SUBJECTS_DIR = "przedmioty"
+INBOX_DIR = "inbox"
+DROP_DIR = "_wrzuc_nagrania"
+INTERNAL_DIR = ".studyflow"
+
+DEFAULT_DATA: dict[str, Any] = {
+    "version": 1,
+    "settings": {
+        "study_language": "pl",       # w jakim języku uczę się (lekcje)
+        "terminology": "pl",          # jakie terminy w lekcjach
+        "class_language": "en",       # domyślny język zajęć (dla Whispera)
+        "auto_transcribe": True,      # po imporcie od razu do kolejki
+        "receive_folder": "",         # folder LocalSend (pusty = Pobrane)
+        "receive_minutes": 30,
+        "keep_originals": True,       # kopiuj zamiast przenosić
+        "match_tolerance_min": 15,
+        "engine": {
+            "model": "large-v3",
+            "device": "auto",         # auto | cuda | cpu
+            "batch_size": 8,
+            "diarize": True,
+            "denoise": True,
+        },
+    },
+    "semester": {"name": "", "start": "", "end": ""},
+    "subjects": [],      # {id, name, color, class_language, study_language, terminology, glossary}
+    "schedule": [],      # {id, subject, kind, weekday(0=pon), start, end, room, weeks: all|odd|even}
+    "events": [],        # {id, subject, kind, date, time, title, notes}
+    "days_off": [],      # {date, note}
+    "recordings": [],    # patrz importer.py
+}
+
+PALETTE = ["#4f6bed", "#d9534f", "#2e9d6a", "#c2861a", "#8a55c9", "#1f8fa8", "#c4487f", "#6b7a8f"]
+
+
+def slugify(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.replace("ł", "l").replace("Ł", "L"))
+    text = text.encode("ascii", "ignore").decode("ascii").lower()
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    return text or "przedmiot"
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:10]
+
+
+class Store:
+    """Wątkowo-bezpieczny dostęp do studyflow.json."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.file = root / "studyflow.json"
+        self._lock = threading.RLock()
+        self._data: dict[str, Any] = {}
+        self.ensure_layout()
+        self.load()
+
+    # ---------- pliki ----------
+    def ensure_layout(self) -> None:
+        for sub in (SUBJECTS_DIR, INBOX_DIR, DROP_DIR, f"{INTERNAL_DIR}/logs", f"{INTERNAL_DIR}/tmp"):
+            (self.root / sub).mkdir(parents=True, exist_ok=True)
+
+    def load(self) -> None:
+        with self._lock:
+            data = copy.deepcopy(DEFAULT_DATA)
+            if self.file.exists():
+                try:
+                    raw = json.loads(self.file.read_text(encoding="utf-8"))
+                    _deep_merge(data, raw)
+                except (OSError, json.JSONDecodeError):
+                    backup = self.file.with_suffix(f".broken-{date.today()}.json")
+                    self.file.replace(backup)
+            self._data = data
+            self._save_unlocked()
+
+    def _save_unlocked(self) -> None:
+        tmp = self.file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self._data, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.file)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._data)
+
+    def update(self, fn) -> Any:
+        """fn(data) modyfikuje dane w miejscu; zapis atomowy."""
+        with self._lock:
+            result = fn(self._data)
+            self._save_unlocked()
+            return result
+
+    # ---------- pomocnicze ----------
+    @property
+    def settings(self) -> dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._data["settings"])
+
+    def subject(self, sid: str) -> dict[str, Any] | None:
+        with self._lock:
+            for s in self._data["subjects"]:
+                if s["id"] == sid:
+                    return copy.deepcopy(s)
+        return None
+
+    def recording(self, rid: str) -> dict[str, Any] | None:
+        with self._lock:
+            for r in self._data["recordings"]:
+                if r["id"] == rid:
+                    return copy.deepcopy(r)
+        return None
+
+    def update_recording(self, rid: str, **fields) -> dict[str, Any] | None:
+        def fn(d):
+            for r in d["recordings"]:
+                if r["id"] == rid:
+                    r.update(fields)
+                    return copy.deepcopy(r)
+            return None
+
+        return self.update(fn)
+
+    def receive_folder(self) -> Path:
+        f = self.settings.get("receive_folder") or ""
+        return Path(f).expanduser() if f else default_downloads_dir()
+
+    def effective_lang(self, subject_id: str | None) -> dict[str, str]:
+        """Ustawienia języka dla przedmiotu (nadpisania przedmiotu > globalne)."""
+        st = self.settings
+        subj = self.subject(subject_id) if subject_id else None
+        out = {
+            "class_language": st["class_language"],
+            "study_language": st["study_language"],
+            "terminology": st["terminology"],
+        }
+        if subj:
+            for k in out:
+                if subj.get(k):
+                    out[k] = subj[k]
+        return out
+
+    # ---------- ścieżki ----------
+    def class_dir(self, subject_id: str, kind: str) -> Path:
+        return self.root / SUBJECTS_DIR / subject_id / kind
+
+    def subject_dir(self, subject_id: str) -> Path:
+        return self.root / SUBJECTS_DIR / subject_id
+
+    def rel(self, path: Path) -> str:
+        return path.resolve().relative_to(self.root.resolve()).as_posix()
+
+
+def _deep_merge(base: dict, extra: dict) -> None:
+    for k, v in extra.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = v
+
+
+_store: Store | None = None
+_store_lock = threading.Lock()
+
+
+def get_store() -> Store:
+    global _store
+    with _store_lock:
+        root = load_config().data_path
+        if _store is None or _store.root != root:
+            root.mkdir(parents=True, exist_ok=True)
+            _store = Store(root)
+        return _store
+
+
+def reset_store() -> None:
+    global _store
+    with _store_lock:
+        _store = None

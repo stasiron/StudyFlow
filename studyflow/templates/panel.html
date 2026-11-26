@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StudyFlow</title>
+<link rel="stylesheet" href="/static/panel.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Study<span>Flow</span></div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="dzis" class="on">Dziś</button>
+    <button data-tab="nagrania">Nagrania <span class="badge" id="badge-unassigned" hidden></span></button>
+    <button data-tab="plan">Plan zajęć</button>
+    <button data-tab="nauka">Nauka</button>
+    <button data-tab="ustawienia">Ustawienia</button>
+  </nav>
+  <div class="actions">
+    <a class="btn ghost" href="/nauka/index.html" target="_blank" rel="noopener">Strona nauki ↗</a>
+    <button class="btn" id="btn-remote" title="Otwiera okno z Claude Remote Control — potem połącz się z aplikacji Claude na telefonie">📱 Remote z telefonem</button>
+  </div>
+</header>
+
+<main class="wrap">
+  <section id="tab-dzis" class="tab on"></section>
+  <section id="tab-nagrania" class="tab"></section>
+  <section id="tab-plan" class="tab"></section>
+  <section id="tab-nauka" class="tab"></section>
+  <section id="tab-ustawienia" class="tab"></section>
+</main>
+
+<aside id="jobs" class="jobs"></aside>
+<div id="toast" class="toast" hidden></div>
+<dialog id="modal"><div id="modal-body"></div><form method="dialog"><button class="btn ghost">Zamknij</button></form></dialog>
+
+<script src="/static/panel.js"></script>
+</body>
+</html>

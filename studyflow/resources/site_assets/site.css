@@ -1,0 +1,69 @@
+/* StudyFlow — styl stron nauki (strona główna, przedmioty, zajęcia) */
+:root {
+  --bg: #f7f6f2;
+  --card: #ffffff;
+  --ink: #1d1f24;
+  --muted: #6b6f78;
+  --line: #e3e1da;
+  --accent: #4f6bed;
+  --accent-soft: #e8ecfd;
+  --warn: #b5541c;
+  --warn-soft: #fbeee5;
+  --ok: #2e7d57;
+  --radius: 14px;
+  --shadow: 0 1px 2px rgba(20, 20, 30, .05), 0 4px 16px rgba(20, 20, 30, .05);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171b; --card: #1e2127; --ink: #e9e9ec; --muted: #9aa0ab; --line: #2d313a;
+    --accent: #8ea2ff; --accent-soft: #262d4a; --warn: #f0a070; --warn-soft: #3a2a20; --ok: #6fcf9f;
+    --shadow: none; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+.crumbs { font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+.crumbs a { color: var(--muted); }
+h1 { font-size: 30px; line-height: 1.2; margin: 4px 0 4px; letter-spacing: -.01em; }
+h2 { font-size: 18px; margin: 32px 0 12px; }
+.sub { color: var(--muted); margin: 0 0 8px; }
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 16px 18px; box-shadow: var(--shadow); min-width: 0;
+}
+.card h3 { margin: 0 0 6px; font-size: 18px; }
+.card .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
+.kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font-size: 14px; white-space: nowrap;
+}
+.chip.warn { background: var(--warn-soft); color: var(--warn); }
+.chip .n { font-variant-numeric: tabular-nums; opacity: .8; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { padding: 10px 0; border-top: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.list li:first-child { border-top: 0; }
+.when { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 96px; font-size: 14px; }
+.muted { color: var(--muted); }
+.empty { color: var(--muted); font-style: italic; }
+.day { margin-top: 18px; }
+.day h3 { font-size: 15px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
+.day h3::first-letter { text-transform: uppercase; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pill { font-size: 13px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); color: var(--muted); }
+.two { display: grid; gap: 14px; grid-template-columns: 1fr; }
+@media (min-width: 820px) { .two { grid-template-columns: 2fr 1fr; } }
+footer { margin-top: 48px; font-size: 13px; color: var(--muted); }
+.transcript p { margin: 0 0 12px; max-width: 75ch; }
+.transcript .ts { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; margin-right: 6px; }
+.transcript .sp { color: var(--accent); }
+.transcript .meta { color: var(--muted); font-size: 14px; }

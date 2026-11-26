@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}{{ subject.name }} — {{ KINDS[kind] }}{% endblock %}
+{% block body %}
+<div class="crumbs"><a href="{{ root }}index.html">Nauka</a> › <a href="../index.html">{{ subject.name }}</a> › {{ KINDS[kind] }}</div>
+<h1>{{ subject.name }} — {{ KINDS[kind] }}</h1>
+<p class="sub">{{ cd.lessons|length }} lekcji · {{ cd.refs|length }} materiałów
+{% for p in plan %} · {{ weekdays[p.weekday] }} {{ p.start }}–{{ p.end }}{% endfor %}</p>
+
+<div class="two">
+<section>
+  <h2>Zajęcia wg dat</h2>
+  {% for day, v in cd.days %}
+  <div class="card day">
+    <h3>{{ day|pl_date }}</h3>
+    {% if v.lessons %}
+    <ul class="list">
+      {% for l in v.lessons %}<li><span class="when">lekcja</span><a href="lessons/{{ l.file }}">{{ l.title }}</a></li>{% endfor %}
+    </ul>
+    {% endif %}
+    <div class="row" style="margin-top:8px">
+    {% for r in v.recordings %}
+      {% if r.transcript_html %}<a class="chip" href="{{ r.transcript_html }}">Transkrypcja {{ r.start[11:16] }}</a>
+      {% elif r.status == 'error' %}<span class="chip warn">Błąd transkrypcji {{ r.start[11:16] }}</span>
+      {% else %}<span class="pill">Nagranie {{ r.start[11:16] }} — {{ {'ready':'czeka','queued':'w kolejce','transcribing':'transkrypcja trwa'}.get(r.status, r.status) }}</span>{% endif %}
+    {% endfor %}
+    </div>
+  </div>
+  {% else %}
+  <div class="card"><p class="empty">Jeszcze nic tu nie ma. Wrzuć nagranie w panelu StudyFlow.</p></div>
+  {% endfor %}
+</section>
+<section>
+  <h2>Materiały</h2>
+  <div class="card">
+  {% if cd.refs %}
+    <ul class="list">{% for r in cd.refs %}<li><a href="reference/{{ r.file }}">{{ r.title }}</a></li>{% endfor %}</ul>
+  {% else %}<p class="empty">Ściągi i słowniczek pojawią się razem z lekcjami.</p>{% endif %}
+  </div>
+  {% if events %}
+  <h2>Terminy</h2>
+  <div class="card"><ul class="list">
+  {% for e in events %}<li><span class="when">{{ e.date[8:10] }}.{{ e.date[5:7] }}</span> <span class="chip warn">{{ EVENT_KINDS.get(e.kind) }}</span> {{ e.title }}</li>{% endfor %}
+  </ul></div>
+  {% endif %}
+  <h2>Wszystkie lekcje</h2>
+  <div class="card">
+  {% if cd.lessons %}
+    <ul class="list">{% for l in cd.lessons %}<li><a href="lessons/{{ l.file }}">{{ l.title }}</a></li>{% endfor %}</ul>
+  {% else %}<p class="empty">Brak.</p>{% endif %}
+  </div>
+</section>
+</div>
+{% endblock %}

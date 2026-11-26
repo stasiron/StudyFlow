@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}{{ subject.name }}{% endblock %}
+{% block body %}
+<div class="crumbs"><a href="{{ root }}index.html">Nauka</a> › {{ subject.name }}</div>
+<h1><span class="dot" style="display:inline-block;width:14px;height:14px;border-radius:50%;background:{{ subject.color or '#4f6bed' }};margin-right:10px;vertical-align:3px"></span>{{ subject.name }}</h1>
+
+<h2>Zajęcia</h2>
+<div class="grid">
+{% for k in kinds %}
+  <a class="card" href="{{ k.kind }}/index.html" style="display:block">
+    <h3>{{ KINDS[k.kind] }}</h3>
+    <div class="muted">{{ k.lessons }} lekcji · {{ k.recordings }} nagrań</div>
+  </a>
+{% else %}
+  <div class="card"><p class="empty">Brak zajęć — dodaj je w planie zajęć.</p></div>
+{% endfor %}
+</div>
+
+<div class="two">
+<section>
+  <h2>Terminy i kolokwia</h2>
+  <div class="card">
+  {% if events %}
+    <ul class="list">
+    {% for e in events %}
+      <li><span class="when">{{ e.date[8:10] }}.{{ e.date[5:7] }}.{{ e.date[:4] }}{% if e.time %} {{ e.time }}{% endif %}</span>
+        <span><span class="chip warn">{{ EVENT_KINDS.get(e.kind, e.kind) }}</span> {{ e.title }}
+        {% if e.date < today %}<span class="pill">minęło</span>{% endif %}
+        {% if e.notes %}<div class="muted" style="font-size:14px">{{ e.notes }}</div>{% endif %}</span></li>
+    {% endfor %}
+    </ul>
+  {% else %}<p class="empty">Brak terminów.</p>{% endif %}
+  </div>
+</section>
+<section>
+  <h2>Plan</h2>
+  <div class="card">
+  {% if plan %}
+    <ul class="list">
+    {% for p in plan %}
+      <li><span class="when">{{ weekdays[p.weekday][:3] }} {{ p.start }}</span> {{ KINDS[p.kind] }}
+        {% if p.weeks == 'odd' %}<span class="pill">tyg. nieparzyste</span>{% elif p.weeks == 'even' %}<span class="pill">tyg. parzyste</span>{% endif %}
+        {% if p.room %}<span class="pill">{{ p.room }}</span>{% endif %}</li>
+    {% endfor %}
+    </ul>
+  {% else %}<p class="empty">Brak.</p>{% endif %}
+  </div>
+</section>
+</div>
+{% endblock %}
