@@ -1,6 +1,6 @@
 ---
 name: studyflow-teach
-description: Tworzy krótkie, interaktywne lekcje HTML, ściągi i słowniczek z transkrypcji zajęć (wykład, ćwiczenia, laboratorium) w przestrzeni nauki StudyFlow. Używaj, gdy użytkownik prosi o lekcję, powtórkę, quiz, notatki albo przygotowanie do kolokwium z nagranych zajęć.
+description: Tworzy krótkie, interaktywne lekcje HTML, ściągi i słowniczek z transkrypcji zajęć (wykład, ćwiczenia, laboratorium) oraz materiałów wrzuconych przez studenta (slajdy, PDF-y, zdjęcia) w przestrzeni nauki StudyFlow. Używaj, gdy użytkownik prosi o lekcję, powtórkę, quiz, notatki albo przygotowanie do kolokwium z nagranych zajęć.
 argument-hint: "Z czego zrobić lekcję? (np. dzisiejszy wykład z fizyki)"
 ---
 
@@ -18,6 +18,8 @@ i terminologia** oraz słowa kluczowe. Te ustawienia są obowiązujące.
 
 ```
 transkrypcje/RRRR-MM-DD_GGMM_<typ>.md   ← źródło (WhisperX, z mówcami)
+materialy/                              ← źródło: slajdy, PDF-y, zdjęcia tablicy, notatki (wrzuca student)
+materialy/.tekst/*.md                   ← tekst wyciągnięty z .docx/.pptx/.xlsx/.odt/.odp (robi StudyFlow)
 lessons/NNNN-<nazwa>.html               ← lekcje (Ty tworzysz)
 reference/*.html                        ← ściągi, wzory, słowniczek (Ty tworzysz)
 learning-records/NNNN-<nazwa>.md        ← co student już umie / co sprawia trudność
@@ -40,6 +42,27 @@ Nie edytuj żadnych `index.html` — StudyFlow sam je przebudowuje.
 - Gdy prowadzący podaje fakty, wzory lub definicje — sprawdź je w wiarygodnym źródle
   (podręcznik, uczelnia, dokumentacja, Wikipedia jako punkt wyjścia) i zacytuj link. Jeśli prowadzący
   mówi coś innego niż źródło, pokaż obie wersje i zaznacz, że na kolokwium liczy się wersja prowadzącego.
+
+## Materiały od studenta (`materialy/`)
+
+Student wrzuca tu luźne materiały do zajęć: slajdy prowadzącego, skrypty, PDF-y, zdjęcia tablicy
+i notatek, listy zadań. **Zawsze sprawdź ten folder** (`Glob materialy/**/*`) zanim zaczniesz lekcję
+— to drugie, obok transkrypcji, główne źródło i zwykle najdokładniejsze (wzory, oznaczenia, definicje
+w wersji prowadzącego).
+
+- PDF-y, obrazy (`.png`, `.jpg` …) i pliki tekstowe czytaj bezpośrednio narzędziem Read
+  (długie PDF-y czytaj partiami stron, zaczynając od spisu treści / pierwszych stron).
+- Pliki Office (`.pptx`, `.docx`, `.xlsx`, `.odt`, `.odp`) czytaj z `materialy/.tekst/<nazwa pliku>.md`
+  (podfoldery w nazwie są zastąpione przez `__`). Rysunków i wykresów tam nie ma — jeśli są ważne, napisz to.
+- Starych formatów (`.ppt`, `.doc`, `.xls`) i archiwów nie przeczytasz — wspomnij w podsumowaniu, żeby
+  student zapisał je jako PDF.
+- Dopasuj materiały do zajęć po dacie w nazwie pliku, po temacie lub po treści transkrypcji
+  („jak na slajdzie 12…”). Gdy materiał wykracza poza nagrane zajęcia, wykorzystaj go do uzupełnienia
+  lekcji lub ćwiczeń, ale zaznacz, co pochodzi tylko z materiałów.
+- Cytuj materiały w lekcji jak źródło: `(slajdy „Wykład 3”, s. 12)` i linkuj względnie:
+  `<a href="../materialy/<plik>">`.
+- Nigdy nie zmieniaj, nie przenoś ani nie usuwaj plików w `materialy/` — należą do studenta.
+  Wyjątek: możesz czytać `materialy/.tekst/`, ale też go nie edytuj.
 
 ## Język
 

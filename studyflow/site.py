@@ -16,7 +16,7 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from . import schedule
+from . import materials, schedule
 from .config import PACKAGE_DIR
 from .store import EVENT_KINDS, LEGACY_FORMS, SUBJECTS_DIR, Store, get_store
 
@@ -70,6 +70,7 @@ env.globals["form_name"] = form_name
 env.filters["repeat_label"] = repeat_label
 env.globals["EVENT_KINDS"] = EVENT_KINDS
 
+TOC_FILE = "spis-lekcji.html"
 _TITLE = re.compile(r"<title>(.*?)</title>", re.I | re.S)
 _SOURCE = re.compile(r'<meta\s+name=["\']studyflow-source["\']\s+content=["\']([^"\']+)', re.I)
 _DATE_IN = re.compile(r"(20\d{2}-\d{2}-\d{2})")
@@ -135,7 +136,9 @@ def class_data(store: Store, data: dict, sid: str, kind: str) -> dict[str, Any]:
     ordered = sorted(days.items(), key=lambda kv: kv[0], reverse=True)
     return {
         "lessons": lessons, "refs": refs, "days": ordered,
+        "materials": materials.list_materials(store, sid, kind) if folder.exists() else [],
         "has_mission": (folder / "MISSION.md").exists(),
+        "toc": TOC_FILE if (folder / TOC_FILE).exists() else None,  # własny spis lekcji (np. ułożony z Claude)
         "exists": folder.exists(),
     }
 
@@ -219,6 +222,9 @@ class LessonWatcher:
             items.append((str(p), p.stat().st_mtime))
         for p in base.glob("*/*/reference/*.html"):
             items.append((str(p), p.stat().st_mtime))
+        for p in base.glob(f"*/*/{materials.MATERIALS_DIR}/**/*"):  # materiały wrzucone w Eksploratorze
+            if materials.TEXT_DIR not in p.parts:
+                items.append((str(p), p.stat().st_mtime))
         return tuple(sorted(items))
 
     def start(self):

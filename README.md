@@ -39,14 +39,38 @@ forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Rozmowy z 
    Godzinę nagrania StudyFlow bierze z nazwy pliku, metadanych albo daty pliku i dopasowuje do planu
    (także fragmenty i nagrania włączone trochę wcześniej). Jeśli nie pasuje — wybierasz ręcznie.
 3. Transkrypcja rusza sama (kolejka, postęp na pasku bocznym).
-4. **Nauka**:
+4. **Materiały**: w zakładce przedmiotu (dla wybranej formy zajęć) dodaj slajdy, PDF-y, zdjęcia tablicy,
+   notatki czy listy zadań — przyciskiem, przeciągnięciem do okna albo po prostu kopiując pliki do folderu
+   `materialy` tych zajęć w Eksploratorze. PDF-y, zdjęcia i teksty otwierają się w aplikacji, reszta
+   w programie systemowym. Claude czyta je przy robieniu lekcji (z .pptx/.docx/.xlsx StudyFlow sam wyciąga
+   tekst do `materialy/.tekst`; starych .ppt/.doc nie przeczyta — zapisz je jako PDF). Lekcje można też
+   zrobić z samych materiałów, bez nagrania.
+5. **Nauka**:
    - **„Claude: lekcje”** — Claude w tle robi lekcje z nowych transkrypcji;
    - **„Nauka”** — otwiera rozmowę z Claude w folderze zajęć (z włączonym Remote Control — ta sama rozmowa
      jest w aplikacji Claude na telefonie). Kilka rozmów naraz = kilka kliknięć;
    - **„📱 Remote z telefonem”** — serwer Remote Control dla całego folderu nauki: z telefonu zaczynasz
      dowolnie wiele nowych rozmów. Komputer musi być włączony, a okno konsoli otwarte.
-5. **Strona nauki** (przycisk u góry) — wszystko podlinkowane: dziś, terminy, przedmioty, lekcje wg dat.
+6. **Strona nauki** (przycisk u góry) — wszystko podlinkowane: dziś, terminy, przedmioty, lekcje wg dat.
    To zwykłe pliki HTML w folderze danych — działają też po otwarciu z dysku.
+
+## Telefon i Tailnet
+
+W **Ustawieniach → Telefon i Tailnet** wybierasz, co ma się samo włączać przy otwarciu projektu (domyślnie nic):
+
+- **Rozmowa z Claude z Remote Control** — okno konsoli z Claude w folderze nauki, widoczne też w aplikacji
+  Claude na telefonie (Code). Albo serwer Remote Control, z którego zaczynasz nowe rozmowy na telefonie.
+  Jeśli taka rozmowa już działa (np. z poprzedniego otwarcia), druga się nie otworzy.
+- **Strona nauki w Tailnet** — spis treści, przedmioty, lekcje i materiały pod adresem
+  `https://<komputer>.<tailnet>.ts.net:8443/` (kolejne projekty: 8444, 8445…), tylko na Twoich urządzeniach
+  w sieci Tailscale, nie w internecie. Linki do konkretnego przedmiotu: przycisk **„Na telefon”** w jego zakładce.
+  Działa, dopóki okno projektu jest otwarte. Pliki wewnętrzne (`studyflow.json`, `.studyflow`, `.claude`) nie są udostępniane.
+  Jeśli Tailscale prosi o administratora: masz ręcznie udostępniony folder (`tailscale serve <folder>`) —
+  usuń go raz poleceniem `tailscale serve reset` w PowerShell uruchomionym jako administrator.
+
+**Tokeny Claude:** samo otwarcie aplikacji ani włączenie rozmowy/Remote Control nie wysyła niczego do modelu.
+Tokeny zużywają tylko: Twoje wiadomości w rozmowie z Claude i przycisk **„Zrób lekcje”**.
+Transkrypcja nagrań działa lokalnie (WhisperX) i z Claude nie korzysta.
 
 ## Projekty
 
@@ -97,7 +121,7 @@ Nauka/
   studyflow.json                 plan zajęć, przedmioty, terminy, nagrania
   _wrzuc_nagrania/               wrzuć tu plik → import
   przedmioty/fizyka/wyklad/
-    nagrania/  transkrypcje/  lessons/  reference/  learning-records/  assets/
+    nagrania/  transkrypcje/  materialy/  lessons/  reference/  learning-records/  assets/
     CLAUDE.md  MISSION.md  NOTES.md  index.html
 ```
 
@@ -109,6 +133,8 @@ Nauka/
 - Instaluj i uruchamiaj StudyFlow zwykłym dwuklikiem w Eksploratorze. Aplikacje ze Sklepu Microsoft
   (np. Claude dla Windows) zapisują AppData do swojej prywatnej piaskownicy — Python, silnik i ustawienia
   zainstalowane z ich wnętrza nie są widoczne dla skrótu na pulpicie.
+- Dwukrotne kliknięcie skrótu nie uruchamia już dwóch kopii tego samego projektu — druga czeka na okno
+  pierwszej i je pokazuje. (W wersji 0.3.0 kończyło się to błędem „Serwer StudyFlow nie wystartował w 2 minuty”.)
 - Szczegóły błędu są w logu: `%LOCALAPPDATA%\StudyFlow\studyflow.log`.
 
 ## Dla programistów

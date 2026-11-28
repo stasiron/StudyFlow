@@ -81,11 +81,13 @@ def _set_app_id() -> None:
             pass
 
 
-def _wait_ready(port: int, timeout: float = 120) -> bool:
+def _wait_ready(port: int, timeout: float = 120, thread: threading.Thread | None = None) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _port_busy(port):
             return True
+        if thread is not None and not thread.is_alive():
+            return False  # serwer padł przy starcie — nie ma na co czekać
         time.sleep(0.2)
     return False
 
@@ -118,6 +120,45 @@ def spawn(args: list[str]) -> None:
 # ---------------------------------------------------------------- które projekty są otwarte
 def _run_file(pid: str) -> Path:
     return RUN_DIR / f"{pid}.json"
+
+
+_held_locks: list = []
+
+
+def _lock_project(pid: str) -> bool:
+    """Blokada „jeden proces na projekt” (trzymana do końca procesu).
+
+    Dwa szybkie kliknięcia w skrót uruchamiały dwa procesy, które naraz przygotowywały folder
+    projektu — jeden z nich się wywracał."""
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    f = open(RUN_DIR / f"{pid}.lock", "a+b")  # noqa: SIM115
+    try:
+        f.seek(0)
+        if sys.platform == "win32":
+            import msvcrt  # noqa: PLC0415
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl  # noqa: PLC0415
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return False
+    _held_locks.append(f)
+    return True
+
+
+def _wait_for_other_instance(pid: str, timeout: float = 150) -> bool:
+    """Inny proces właśnie otwiera ten projekt: pokaż jego okno, gdy wstanie.
+    Zwraca True, gdy tamten przejął sprawę; False, gdy padł (blokada zwolniona — otwieramy sami)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        port = running_port(pid)
+        if port and _focus(port):
+            return True
+        if _lock_project(pid):
+            return False
+        time.sleep(0.5)
+    return True
 
 
 def running_port(pid: str) -> int | None:
@@ -163,7 +204,10 @@ def run_project_window(project: dict, port: int | None = None) -> None:
 
     port = port or _free_port()
     server, thread = _start_server(port)
-    if not _wait_ready(port):
+    if not _wait_ready(port, thread=thread):
+        err = getattr(app_module, "startup_error", "")
+        if err:
+            raise RuntimeError(f"Serwer StudyFlow zatrzymał się przy starcie:\n{err}")
         raise RuntimeError("Serwer StudyFlow nie wystartował w 2 minuty.")
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     _run_file(project["id"]).write_text(json.dumps({"port": port, "pid": os.getpid()}), encoding="utf-8")
@@ -410,6 +454,8 @@ def main():
     port = running_port(project["id"])
     if port and _focus(port):
         return  # ten projekt jest już otwarty — pokazaliśmy jego okno
+    if not _lock_project(project["id"]) and _wait_for_other_instance(project["id"]):
+        return  # ten projekt właśnie otwiera inny proces (np. podwójne kliknięcie skrótu)
     set_active_project(project["id"])
     project["last_opened"] = datetime.now().isoformat(timespec="seconds")
     save_config(cfg)

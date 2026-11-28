@@ -1,13 +1,17 @@
 """Struktura przestrzeni nauki w folderze danych + pliki kontekstu dla Claude."""
 from __future__ import annotations
 
+import logging
 import shutil
 from pathlib import Path
 
 from .config import PACKAGE_DIR
+from .materials import MATERIALS_DIR, TEXT_DIR
 from .store import LANGS, SUBJECTS_DIR, TERMINOLOGY, Store
 
-CLASS_SUBDIRS = ("nagrania", "transkrypcje", "lessons", "reference", "learning-records", "assets")
+log = logging.getLogger("studyflow.workspace")
+
+CLASS_SUBDIRS = ("nagrania", "transkrypcje", MATERIALS_DIR, "lessons", "reference", "learning-records", "assets")
 SKILL_NAME = "studyflow-teach"
 SKILL_SRC = PACKAGE_DIR / "resources" / "skill" / SKILL_NAME
 ASSETS_SRC = PACKAGE_DIR / "resources" / "site_assets"
@@ -17,17 +21,33 @@ def skill_path(store: Store) -> Path:
     return store.root / ".claude" / "skills" / SKILL_NAME / "SKILL.md"
 
 
-def ensure_root(store: Store) -> None:
-    """Kopiuje skill i wspólne style do folderu danych (aktualizowane przy każdym starcie)."""
-    dst_skill = store.root / ".claude" / "skills" / SKILL_NAME
-    if dst_skill.exists():
-        shutil.rmtree(dst_skill)
-    shutil.copytree(SKILL_SRC, dst_skill)
+def _sync_dir(src: Path, dst: Path, prune: bool = True) -> None:
+    """dst = kopia src. Nadpisuje pliki w miejscu zamiast kasować cały folder — na Windows usunięty
+    folder potrafi jeszcze chwilę „istnieć” (otwarty w Eksploratorze, indeksowany, synchronizowany
+    przez OneDrive), a wtedy copytree do świeżo skasowanej ścieżki kończy się FileExistsError."""
+    dst.mkdir(parents=True, exist_ok=True)
+    wanted = {p.relative_to(src) for p in src.rglob("*")}
+    for p in sorted(dst.rglob("*"), reverse=True) if prune else ():  # najpierw pliki, potem ich foldery
+        if p.relative_to(dst) not in wanted:
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink(missing_ok=True)
+    shutil.copytree(src, dst, dirs_exist_ok=True)
 
-    assets = store.root / "_assets"
-    assets.mkdir(exist_ok=True)
-    for f in ASSETS_SRC.iterdir():
-        shutil.copy2(f, assets / f.name)
+
+def ensure_root(store: Store) -> None:
+    """Kopiuje skill i wspólne style do folderu danych (aktualizowane przy każdym starcie).
+
+    Błąd kopiowania nie blokuje startu aplikacji — zostaje poprzednia wersja plików, a powód trafia do logu."""
+    try:
+        _sync_dir(SKILL_SRC, store.root / ".claude" / "skills" / SKILL_NAME)
+    except OSError as e:
+        log.warning("Nie zaktualizowano skilla %s: %s", SKILL_NAME, e)
+    try:
+        _sync_dir(ASSETS_SRC, store.root / "_assets", prune=False)
+    except OSError as e:
+        log.warning("Nie zaktualizowano stylów lekcji (_assets): %s", e)
 
     st = store.settings
     (store.root / "CLAUDE.md").write_text(
@@ -58,6 +78,7 @@ def ensure_class(store: Store, subject_id: str, kind: str) -> Path:
             study=LANGS.get(lang["study_language"], lang["study_language"]),
             term=TERMINOLOGY.get(lang["terminology"], lang["terminology"]),
             skill=f"../../../.claude/skills/{SKILL_NAME}/SKILL.md",
+            materials=MATERIALS_DIR, text_dir=TEXT_DIR,
             glossary=(subj.get("glossary") or "").strip() or "(brak — uzupełnij w StudyFlow → Plan zajęć → przedmiot)",
         ),
         encoding="utf-8",
@@ -91,6 +112,8 @@ To jest przestrzeń nauki StudyFlow dla przedmiotu **{subject}**, zajęcia: **{k
 
 Pliki:
 - `transkrypcje/*.md` — transkrypcje nagrań (WhisperX, z podziałem na mówców). Nazwa zaczyna się od daty.
+- `{materials}/` — materiały wrzucone przez użytkownika (slajdy, PDF-y, zdjęcia tablicy, notatki, zadania).
+  Czytaj je razem z transkrypcjami. Tekst z plików .docx/.pptx/.xlsx/.odt/.odp jest w `{materials}/{text_dir}/*.md`.
 - `lessons/`, `reference/`, `learning-records/`, `assets/`, `MISSION.md`, `NOTES.md`, `RESOURCES.md` — przestrzeń nauki.
 
 Instrukcje tworzenia lekcji: `{skill}` (skill `/studyflow-teach`). Postępuj według nich zawsze,

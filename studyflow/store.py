@@ -58,6 +58,8 @@ DEFAULT_DATA: dict[str, Any] = {
         "match_tolerance_min": 15,
         "polish_holidays": True,      # polskie święta = dni bez zajęć
         "backup_recordings": False,   # kopie zapasowe także z nagraniami (dużo miejsca)
+        "autostart_chat": "",         # przy otwarciu projektu: "" | "chat" (rozmowa) | "server" (Remote Control)
+        "tailnet_site": False,        # przy otwarciu projektu: strona nauki w sieci Tailscale
         "engine": {
             "model": "large-v3",
             "device": "auto",         # auto | cuda | cpu

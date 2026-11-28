@@ -3,8 +3,10 @@
 {% block body %}
 <div class="crumbs"><a href="{{ root }}index.html">Nauka</a> › <a href="../index.html">{{ subject.name }}</a> › {{ form_name(subject.id, kind) }}</div>
 <h1>{{ subject.name }} — {{ form_name(subject.id, kind) }}</h1>
-<p class="sub">{{ cd.lessons|length }} lekcji · {{ cd.refs|length }} materiałów
+<p class="sub">{{ cd.lessons|length }} lekcji · {{ cd.materials|length }} materiałów
 {% for p in plan %} · {{ weekdays[p.weekday] }} {{ p.start }}–{{ p.end }}{% endfor %}</p>
+
+{% if cd.toc %}<p><a class="chip" href="{{ cd.toc }}">Spis lekcji (kurs) →</a></p>{% endif %}
 
 <div class="two">
 <section>
@@ -30,11 +32,17 @@
   {% endfor %}
 </section>
 <section>
-  <h2>Materiały</h2>
+  <h2>Materiały z zajęć</h2>
+  <div class="card">
+  {% if cd.materials %}
+    <ul class="list">{% for m in cd.materials %}<li><span class="when">{{ m.ext|upper }}</span><a href="materialy/{{ m.name|urlencode }}">{{ m.name }}</a></li>{% endfor %}</ul>
+  {% else %}<p class="empty">Wrzuć slajdy, PDF-y lub zdjęcia tablicy do folderu <code>materialy</code> albo w aplikacji StudyFlow.</p>{% endif %}
+  </div>
+  <h2>Ściągi i słowniczek</h2>
   <div class="card">
   {% if cd.refs %}
     <ul class="list">{% for r in cd.refs %}<li><a href="reference/{{ r.file }}">{{ r.title }}</a></li>{% endfor %}</ul>
-  {% else %}<p class="empty">Ściągi i słowniczek pojawią się razem z lekcjami.</p>{% endif %}
+  {% else %}<p class="empty">Pojawią się razem z lekcjami.</p>{% endif %}
   </div>
   {% if events %}
   <h2>Terminy</h2>

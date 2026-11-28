@@ -56,6 +56,12 @@ const ICONS = {
   loader: '<path d="M12 3a9 9 0 1 0 9 9"/>',
   external: '<path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.5"/>',
+  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-9 8.5"/>',
+  play: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M10 9v6l5-3z"/>',
+  grid: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M10 4.5v15"/>',
+  slides: '<rect x="3.5" y="4" width="17" height="12" rx="1.5"/><path d="M12 16v4M8.5 20h7M7.5 12.5l3-3 2.5 2 3.5-3.5"/>',
+  archive: '<rect x="3.5" y="4" width="17" height="5" rx="1.2"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>',
+  upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
 };
 function icon(name, cls) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -320,6 +326,7 @@ function viewSubject(r) {
     h("div", { class: "shead" }, h("div", { class: "badge", style: { background: s.color } }, s.name.charAt(0).toUpperCase()),
       h("div", {}, h("h1", {}, s.name), h("p", { class: "sub", style: "margin-top:4px" }, langSummary(s)))),
     h("div", { class: "tools" },
+      btn("Na telefon", () => shareDialog(s), "ghost", "phone", { title: "Spis treści przedmiotu w sieci Tailscale" }),
       btn("Folder", () => api("/api/open-folder", "POST", { subject: s.id, kind }), "ghost", "folder"),
       btn("Ustawienia przedmiotu", () => subjectDialog(s), "", "sliders"))));
 
@@ -329,7 +336,7 @@ function viewSubject(r) {
     formsBar(s, kind),
     h("div", { class: "row" },
       btn("Rozmowa z Claude", () => openTerminal(s.id, kind), "", "chat", { title: "Otwiera okno rozmowy z Claude w folderze tych zajęć (widoczne też na telefonie)" }),
-      btn(fresh ? `Zrób lekcje (${fresh} nowe)` : "Zrób lekcje", () => lessonDialog(s.id, kind), "primary", "sparkles", { disabled: !recs.some((x) => x.transcript) }))));
+      btn(fresh ? `Zrób lekcje (${fresh} nowe)` : "Zrób lekcje", () => lessonDialog(s.id, kind), "primary", "sparkles"))));
 
   const key = s.id + "/" + kind;
   const box = h("div", { class: "cols", "data-class": key });
@@ -365,7 +372,7 @@ function classCols(s, kind, d) {
     h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, l.title), ref ? null : h("div", { class: "small muted" }, "z zajęć " + shortDate(l.date))),
     icon("chev", "faint"));
   return [
-    h("div", {}, sec("Zajęcia"), h("div", { class: "card flush" }, days)),
+    h("div", {}, materialsSection(s, kind, d), sec("Zajęcia"), h("div", { class: "card flush" }, days)),
     h("div", {},
       subjectPlanCard(s, kind),
       sec("Lekcje", d.lessons.length ? String(d.lessons.length) : null),
@@ -373,8 +380,66 @@ function classCols(s, kind, d) {
       d.refs.length ? [sec("Ściągi i słowniczek"), h("div", { class: "card flush" }, d.refs.map((l) => lessonRow(l, true)))] : null,
       sec("Terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); planDialog({ type: "kolokwium", subject: s.id }); } }, "+ Dodaj")),
       eventsCard(evs, "Brak terminów."),
-      d.page ? h("div", { style: "margin-top:14px" }, btn("Strona zajęć", () => go(readerHref(d.page)), "ghost sm", "open")) : null),
+      d.page || d.toc ? h("div", { class: "row", style: "margin-top:14px" },
+        d.toc ? btn("Spis lekcji", () => go(readerHref(d.toc)), "ghost sm", "book") : null,
+        d.page ? btn("Strona zajęć", () => go(readerHref(d.page)), "ghost sm", "open") : null) : null),
   ];
+}
+// ---------------------------------------------------------------- materiały do zajęć
+const MAT_TYPE = {
+  pdf: "doc", slides: "slides", doc: "doc", sheet: "grid", image: "image", text: "doc", web: "external",
+  audio: "mic", video: "play", archive: "archive", other: "doc",
+};
+const OFFICE_TYPES = ["slides", "doc", "sheet"];
+const matApi = (sid, kind, what = "") => `/api/class/${encodeURIComponent(sid)}/${encodeURIComponent(kind)}/materials${what}`;
+function materialsSection(s, kind, d) {
+  const mats = d.materials || [];
+  const input = h("input", { type: "file", multiple: true, hidden: true, onchange: () => uploadMaterials(s.id, kind, input.files) });
+  const add = h("div", { class: "mat add" + (mats.length ? "" : " wide"), tabindex: 0, onclick: () => input.click(), onkeydown: (e) => e.key === "Enter" && input.click() },
+    h("div", { class: "thumb" }, icon("upload")),
+    h("div", { class: "meta" }, h("div", { class: "nm" }, "Dodaj materiały"),
+      h("div", { class: "small muted" }, mats.length ? "albo przeciągnij pliki tutaj" : "Slajdy, PDF-y, zdjęcia tablicy, notatki — przeciągnij tutaj. Claude użyje ich przy lekcjach.")));
+  const grid = h("div", { class: "mats" }, mats.map((m) => matTile(s, kind, m)), add, input);
+  grid.addEventListener("dragover", (e) => { e.preventDefault(); grid.classList.add("over"); });
+  grid.addEventListener("dragleave", (e) => { if (!grid.contains(e.relatedTarget)) grid.classList.remove("over"); });
+  grid.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); grid.classList.remove("over"); uploadMaterials(s.id, kind, e.dataTransfer.files); });
+  return [sec("Materiały", h("span", {}, mats.length ? plural(mats.length, "plik", "pliki", "plików") + " · " : "",
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); api("/api/open-folder", "POST", { which: "materials", subject: s.id, kind }); } }, "Otwórz folder"))), grid];
+}
+function matTile(s, kind, m) {
+  const parts = m.name.split("/");
+  const file = parts.pop();
+  const openSys = (reveal) => api(matApi(s.id, kind, "/open"), "POST", { name: m.name, reveal });
+  const open = () => (m.viewable ? go(readerHref(m.path)) : openSys(false));
+  const url = "/nauka/" + m.path.split("/").map(encodeURIComponent).join("/");
+  const thumb = m.type === "image" && m.ext !== "heic" ? h("img", { src: url, alt: "", loading: "lazy" })
+    : h("div", { class: "glyph" }, icon(MAT_TYPE[m.type] || "doc"), h("span", {}, m.ext.toUpperCase() || "PLIK"));
+  const unread = OFFICE_TYPES.includes(m.type) && !m.text_path;
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  return h("div", { class: `mat t-${m.type}`, title: m.name, tabindex: 0, onclick: open, onkeydown: (e) => e.key === "Enter" && open() },
+    h("div", { class: "thumb" }, thumb),
+    h("div", { class: "meta" },
+      h("div", { class: "nm" }, file),
+      h("div", { class: "small muted" }, [parts.join("/") || null, fmtSize(m.size), shortDate(m.mtime)].filter(Boolean).join(" · ")),
+      unread ? h("span", { class: "pill warn", title: "Claude nie czyta starych plików Office (.ppt, .doc, .xls). Zapisz jako PDF albo .pptx/.docx." }, "Claude nie przeczyta") : null),
+    h("div", { class: "mat-acts" },
+      iconBtn("external", "Otwórz w programie (np. PowerPoint, Word)", stop(() => openSys(false))),
+      iconBtn("folder", "Pokaż w folderze", stop(() => openSys(true))),
+      iconBtn("trash", "Usuń", stop(() => delMaterial(s, kind, m)), "danger")));
+}
+async function uploadMaterials(sid, kind, files) {
+  if (!files || !files.length) return;
+  const fd = new FormData();
+  for (const f of files) fd.append("files", f, f.name);
+  toast(`Dodaję ${plural(files.length, "materiał", "materiały", "materiałów")}…`, 60000);
+  const r = await api(matApi(sid, kind), "POST", fd);
+  toast(`Dodano ${plural(r.saved.length, "materiał", "materiały", "materiałów")} do: ${subjName(sid)} · ${kindName(sid, kind)}`, 5000);
+  if (await loadClass(sid + "/" + kind)) render(true);
+}
+async function delMaterial(s, kind, m) {
+  if (!(await ask("Usunąć materiał?", `„${m.name}” zniknie z listy. Plik nie jest kasowany na stałe — trafi do kosza StudyFlow (folder .studyflow/kosz).`, "Usuń", true))) return;
+  await api(matApi(s.id, kind, "/delete"), "POST", { name: m.name });
+  if (await loadClass(s.id + "/" + kind)) render(true);
 }
 async function openTerminal(sid, kind) {
   await api("/api/claude/terminal", "POST", { subject: sid, kind });
@@ -536,6 +601,7 @@ function viewSettings() {
   page.append(section("cpu", "Rozpoznawanie mowy", "Zamienia nagrania na tekst — na Twoim komputerze, nic nie jest wysyłane do internetu.", engineCard()));
   page.append(section("users", "Kto mówi", "Oddziela wypowiedzi prowadzącego od pytań i komentarzy studentów.", speakersCard()));
   page.append(section("sparkles", "Claude", "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
+  page.append(section("phone", "Telefon i Tailnet", "Co ma się samo włączać przy otwarciu tego projektu. Domyślnie nic — samo otwarcie aplikacji nie zużywa tokenów Claude.", remoteCard()));
 
   const df = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault(); const d = formData(df);
     if (d.project_name && S.project && d.project_name !== S.project.name) { await api("/api/config", "POST", { project_name: d.project_name }); toast("Zapisano"); }
@@ -693,18 +759,81 @@ function formsEditor(forms) {
 }
 function lessonDialog(sid, kind) {
   const recs = S.data.recordings.filter((r) => r.subject === sid && r.kind === kind && r.transcript).sort((a, b) => (b.start || "").localeCompare(a.start || ""));
+  const mats = ((classCache[sid + "/" + kind] || {}).data || {}).materials || [];
+  if (!recs.length && !mats.length) { toast("Najpierw dodaj nagranie z transkrypcją albo materiały (PDF, slajdy, zdjęcia).", 6000); return; }
   const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
     const transcripts = [...f.querySelectorAll("input[name=t]:checked")].map((x) => x.value);
-    if (!transcripts.length) { toast("Zaznacz co najmniej jedno nagranie"); return; }
-    await api("/api/claude/lesson", "POST", { subject: sid, kind, transcripts, extra: f.extra.value });
+    if (!transcripts.length && !mats.length) { toast("Zaznacz co najmniej jedno nagranie"); return; }
+    await api("/api/claude/lesson", "POST", { subject: sid, kind, transcripts, materials_only: !transcripts.length, extra: f.extra.value });
     closeModal(); toast("Claude przygotowuje lekcje — postęp widać po lewej.", 6000); refresh(); } },
     h("div", { class: "checks" }, recs.map((r) => h("label", {}, h("input", { type: "checkbox", name: "t", value: r.transcript, checked: !r.lessons_made }),
       h("span", { class: "grow" }, `${cap(plDate(r.start))}, ${fmtTime(r.start)}`, h("span", { class: "muted small" }, " · " + fmtDur(r.duration))),
       r.lessons_made ? h("span", { class: "pill ok" }, icon("check"), "lekcje są") : h("span", { class: "pill acc" }, "nowe")))),
+    mats.length ? h("div", { class: "note" }, icon("layers"), h("div", {},
+      `Claude przejrzy też ${plural(mats.length, "materiał", "materiały", "materiałów")} z tych zajęć i wykorzysta pasujące`,
+      recs.length ? " (możesz też odznaczyć wszystkie nagrania i zrobić lekcje tylko z materiałów)." : ".")) : null,
     field("Dodatkowe życzenia (opcjonalnie)", h("textarea", { name: "extra", placeholder: "np. skup się na zadaniach obliczeniowych; za tydzień kolokwium z tego działu" })),
     acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, icon("sparkles"), "Zrób lekcje")));
   modal(h("h2", {}, `Lekcje · ${subjName(sid)}${kind !== DEFAULT_FORM ? ", " + kindName(sid, kind).toLowerCase() : ""}`),
-    h("p", { class: "lead" }, "Claude przeczyta zaznaczone transkrypcje i przygotuje lekcje, ściągę i słowniczek. Korzysta z limitu Twojej subskrypcji Claude."), f);
+    h("p", { class: "lead" }, "Claude przeczyta zaznaczone transkrypcje i materiały, a potem przygotuje lekcje, ściągę i słowniczek. Korzysta z limitu Twojej subskrypcji Claude."), f);
+}
+// ---------------------------------------------------------------- telefon: Remote Control i Tailnet
+const AUTOSTART = { "": "nic — uruchamiam ręcznie", chat: "rozmowę z Claude (z Remote Control)", server: "Remote Control — nowe rozmowy z telefonu" };
+const copyText = (text) => navigator.clipboard.writeText(text).then(() => toast("Skopiowano"), () => toast(text, 10000));
+function remoteCard() {
+  const st = S.data.settings;
+  const save = (d) => api("/api/settings", "POST", d).then(() => { toast("Zapisano"); refresh(); });
+  const f = h("form", { class: "form", "data-autosave": "", onsubmit: (e) => e.preventDefault() },
+    field("Przy otwarciu projektu uruchom", sel("autostart_chat", AUTOSTART, st.autostart_chat || "", { onchange: (e) => save({ autostart_chat: e.target.value }) }), "wide",
+      "Otwiera okno konsoli z Claude w folderze nauki, widoczne też w aplikacji Claude na telefonie (Code). Jeśli takie okno już działa, drugie się nie otworzy. Tokeny zużywają dopiero Twoje wiadomości."),
+    h("div", { class: "row wide" },
+      btn("Otwórz rozmowę teraz", () => api("/api/claude/chat", "POST").then((r) => toast(`Otworzyłem rozmowę „${r.name}” — na telefonie: Claude → Code`, 7000)), "sm", "chat"),
+      btn("Claude na telefonie…", phoneDialog, "ghost sm", "phone")),
+    h("div", { class: "wide" }, toggle("tailnet_site", !!st.tailnet_site, "Udostępniaj stronę nauki w Tailnet",
+      "Spis treści, przedmioty, lekcje i materiały otworzysz na telefonie przez Tailscale — tylko na Twoich urządzeniach, nie w internecie. Włącza się przy każdym otwarciu projektu, działa, dopóki okno jest otwarte.")));
+  f.tailnet_site.addEventListener("change", async (e) => {
+    await api("/api/settings", "POST", { tailnet_site: e.target.checked });
+    await api(e.target.checked ? "/api/tailnet/start" : "/api/tailnet/stop", "POST");
+    refresh();
+  });
+  return h("div", { class: "card stack" }, f, tailnetStatus(st.tailnet_site));
+}
+function tailnetStatus(wanted) {
+  const t = S.tailnet || {};
+  if (t.busy) return statusRow(true, "Włączam stronę w Tailnet…", null, "loader");
+  if (t.active) return h("div", { class: "stack", style: "gap:8px" },
+    statusRow(true, "Strona nauki jest w Tailnet", t.url),
+    h("div", { class: "row" }, btn("Kopiuj link", () => copyText(t.url), "sm", "doc"), h("a", { class: "btn ghost sm", href: t.url, target: "_blank", rel: "noopener" }, icon("external"), "Otwórz")));
+  if (t.error) return h("div", { class: "note warn" }, icon("alert"), h("div", { class: "stack", style: "gap:8px" },
+    h("div", {}, t.error),
+    t.fix ? h("div", { class: "row" }, t.fix.startsWith("http") ? h("a", { href: t.fix, target: "_blank", rel: "noopener" }, t.fix)
+      : [h("code", {}, t.fix), btn("Kopiuj", () => copyText(t.fix), "ghost sm")]) : null,
+    t.fix && !t.fix.startsWith("http") ? h("div", { class: "small muted" }, "Uruchom to w PowerShell otwartym jako administrator (prawy klik → „Uruchom jako administrator”). Usuwa wszystkie ręczne udostępnienia „tailscale serve” na tym komputerze.") : null,
+    h("div", {}, btn("Spróbuj ponownie", () => api("/api/tailnet/start", "POST").then(refresh), "sm", "refresh"))));
+  return wanted ? statusRow(false, "Strona w Tailnet jest wyłączona", "Kliknij przełącznik ponownie albo uruchom ponownie projekt.") : null;
+}
+function shareDialog(s) {
+  const t = S.tailnet || {};
+  if (!t.active) {
+    modal(h("h2", {}, `${s.name} na telefonie`),
+      h("p", { class: "lead" }, "Spis treści przedmiotu, lekcje i materiały możesz otwierać na telefonie przez Tailscale — tylko na Twoich urządzeniach."),
+      t.error ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, t.error, " Szczegóły: Ustawienia → Telefon i Tailnet.")) : null,
+      acts(btn("Anuluj", closeModal, "ghost"), btn("Włącz udostępnianie", async () => {
+        await api("/api/settings", "POST", { tailnet_site: true }); await api("/api/tailnet/start", "POST");
+        closeModal(); toast("Włączam… za chwilę kliknij „Na telefon” jeszcze raz.", 6000); refresh(); }, "primary", "phone")));
+    return;
+  }
+  const link = (path) => t.url + path.split("/").map(encodeURIComponent).join("/");
+  const row = (label, url) => h("div", { class: "row between", style: "gap:10px" },
+    h("div", { style: "min-width:0" }, h("div", { style: "font-weight:600" }, label), h("div", { class: "small muted", style: "overflow-wrap:anywhere" }, url)),
+    h("div", { class: "row", style: "flex:none" }, iconBtn("doc", "Kopiuj link", () => copyText(url)), h("a", { class: "btn ghost icon sm", href: url, target: "_blank", rel: "noopener", title: "Otwórz" }, icon("external"))));
+  modal(h("h2", {}, `${s.name} na telefonie`),
+    h("p", { class: "lead" }, "Otwórz link na telefonie z włączonym Tailscale. Dodaj go do ekranu głównego, żeby mieć spis treści pod ręką."),
+    h("div", { class: "card stack" },
+      row("Spis treści przedmiotu", link(`przedmioty/${s.id}/index.html`)),
+      subjForms(s.id).map((f) => row(f.name, link(`przedmioty/${s.id}/${f.id}/index.html`))),
+      row("Cała nauka", t.url)),
+    acts(btn("Zamknij", closeModal, "")));
 }
 function phoneDialog() {
   modal(h("h2", {}, "Claude na telefonie"),
@@ -712,9 +841,9 @@ function phoneDialog() {
     h("ol", { class: "ol" },
       h("li", {}, "Kliknij „Połącz”. Otworzy się okno konsoli z Claude — nie zamykaj go."),
       h("li", {}, "Na telefonie otwórz aplikację Claude i przejdź do zakładki Code."),
-      h("li", {}, "Wybierz sesję „StudyFlow” i zacznij rozmowę. Komputer musi być włączony.")),
+      h("li", {}, `Wybierz sesję „${S.session_name || "StudyFlow"}” i zacznij rozmowę. Komputer musi być włączony.`)),
     h("p", { class: "small muted" }, "Rozmowy otwarte przyciskiem „Rozmowa z Claude” przy przedmiocie też są widoczne na telefonie."),
-    acts(btn("Anuluj", closeModal, "ghost"), btn("Połącz", async () => { await api("/api/claude/remote", "POST"); closeModal(); toast("Gotowe — na telefonie: Claude → Code → StudyFlow", 7000); }, "primary", "phone")));
+    acts(btn("Anuluj", closeModal, "ghost"), btn("Połącz", async () => { await api("/api/claude/remote", "POST"); closeModal(); toast(`Gotowe — na telefonie: Claude → Code → ${S.session_name || "StudyFlow"}`, 7000); }, "primary", "phone")));
 }
 async function jobDialog(id) {
   const j = await api(`/api/jobs/${id}`);
@@ -754,7 +883,7 @@ function parseRoute() {
   return { view: VIEWS[view] ? view : "dzis", args: rest.map((x) => { try { return decodeURIComponent(x); } catch { return x; } }), raw };
 }
 function stateSig() {
-  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status),
+  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status),
     ENGINE && [ENGINE.installed, ENGINE.models, ENGINE.diarization_ready, ENGINE.error], CLAUDE && CLAUDE.installed]);
 }
 function render(force) {
@@ -781,7 +910,8 @@ function render(force) {
   if (!force && same && (r.view === "czytaj" || rendered.sig === sig)) return;
   if (!force && same) {
     const a = document.activeElement;
-    if (main.querySelector("form[data-dirty]") || (a && main.contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName))) return; // nie przerywamy pisania
+    if (main.querySelector("form[data-dirty]") || (a && main.contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)
+      && !a.closest("form[data-autosave]"))) return; // nie przerywamy pisania (pola zapisywane od razu mogą się odświeżać)
   }
   const scroll = main.scrollTop;
   main.replaceChildren(VIEWS[r.view](r));
@@ -813,9 +943,22 @@ const markDirty = (e) => { const f = e.target.form; if (f && !f.hasAttribute("da
 document.getElementById("main").addEventListener("input", markDirty);
 document.getElementById("main").addEventListener("change", markDirty);
 document.getElementById("main").addEventListener("submit", (e) => e.target.removeAttribute("data-dirty"), true);
-// nagrania można upuścić w dowolnym miejscu okna
+// pliki można upuścić w dowolnym miejscu okna: nagrania trafiają do nagrań, a inne pliki
+// (PDF, slajdy, zdjęcia) — do materiałów zajęć, które są właśnie otwarte
+const REC_EXT = /\.(mp3|m4a|wav|aac|ogg|opus|flac|wma|amr|3gp|mp4|webm|mka|aiff?)$/i;
 document.addEventListener("dragover", (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
-document.addEventListener("drop", (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); upload(e.dataTransfer.files); } });
+document.addEventListener("drop", (e) => {
+  const files = [...(e.dataTransfer?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  const isRec = (f) => REC_EXT.test(f.name) || /^(audio|video)\//.test(f.type);
+  const recs = files.filter(isRec), other = files.filter((f) => !isRec(f));
+  if (recs.length) upload(recs);
+  if (!other.length) return;
+  const box = document.querySelector("[data-class]");
+  if (box) { const [sid, kind] = box.dataset.class.split("/"); uploadMaterials(sid, kind, other); }
+  else toast("To nie są nagrania. Materiały (PDF, slajdy, zdjęcia) dodasz w zakładce przedmiotu.", 6000);
+});
 // lekcje robione ręcznie w rozmowie z Claude: odśwież listę lekcji w widoku przedmiotu
 setInterval(() => {
   const box = document.querySelector("[data-class]");

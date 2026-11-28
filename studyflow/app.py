@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
+import subprocess
+import sys
 import threading
+import traceback
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -14,7 +18,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import __version__, backup, claude_tools, engine, holidays, importer, jobs, schedule, site, workspace
+from . import (__version__, backup, claude_tools, engine, holidays, importer, jobs, materials, schedule, site, tailnet,
+               workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATS, SUBJECTS_DIR, TERMINOLOGY,
                     default_forms, get_store, new_id, reset_store, slugify)
@@ -32,6 +37,21 @@ def _startup():
     importer.watcher.start()
     site.lesson_watcher.start()
     threading.Thread(target=engine.refresh_status, daemon=True).start()
+    threading.Thread(target=_autostart, args=(store,), name="autostart", daemon=True).start()
+
+
+def _autostart(store):
+    """Rzeczy, które użytkownik sam włączył w Ustawieniach → „Telefon i Tailnet”. Domyślnie nic.
+    Żadna z nich nie wysyła poleceń do Claude — tokeny zużywa dopiero Twoja wiadomość albo „Zrób lekcje”."""
+    st = store.settings
+    proj = active_project()
+    if st.get("tailnet_site") and proj:
+        tailnet.start(store.root, proj["id"])
+    if st.get("autostart_chat"):
+        try:
+            claude_tools.autostart(st["autostart_chat"])
+        except RuntimeError as e:
+            log.warning("Autostart rozmowy z Claude: %s", e)
 
 
 _daily_backup = backup.DailyBackup(get_store)
@@ -50,12 +70,21 @@ def schedule_rebuild(delay: float = 1.0):
         _rebuild_timer.start()
 
 
+startup_error = ""  # czytane przez okno aplikacji, gdy serwer nie wstanie
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    _startup()
+    global startup_error
+    try:
+        _startup()
+    except Exception as e:
+        startup_error = "".join(traceback.format_exception_only(e)).strip()
+        raise
     jobs.on_change(lambda: schedule_rebuild(2.0))
     yield
     importer.watcher.stop()
+    tailnet.stop()
 
 
 app = FastAPI(title="StudyFlow", version=__version__, lifespan=lifespan)
@@ -126,6 +155,8 @@ def state() -> dict[str, Any]:
         "palette": PALETTE,
         "drop_folder": str(store.root / "_wrzuc_nagrania"),
         "receive_folder": str(store.receive_folder()),
+        "tailnet": tailnet.state(),
+        "session_name": claude_tools.session_name(),
     }
 
 
@@ -461,9 +492,11 @@ def save_settings(item: dict = Body(...)):
         st = d["settings"]
         for k in ("study_language", "terminology", "class_language", "auto_transcribe", "receive_folder",
                   "receive_minutes", "keep_originals", "match_tolerance_min", "polish_holidays",
-                  "backup_recordings"):
+                  "backup_recordings", "tailnet_site"):
             if k in item:
                 st[k] = item[k]
+        if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
+            st["autostart_chat"] = item["autostart_chat"]
         if isinstance(item.get("engine"), dict):
             st["engine"].update(item["engine"])
 
@@ -640,6 +673,31 @@ def claude_remote():
         raise HTTPException(400, str(e)) from None
 
 
+@app.post("/api/claude/chat")
+def claude_chat():
+    """Rozmowa z Claude w całym folderze nauki, z włączonym Remote Control."""
+    try:
+        return claude_tools.open_root_chat()
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+# ------------------------------------------------------------------ strona nauki w Tailscale
+
+@app.post("/api/tailnet/start")
+def tailnet_start():
+    proj = active_project()
+    if not proj:
+        raise HTTPException(400, "Najpierw otwórz projekt")
+    tailnet.start_async(get_store().root, proj["id"])
+    return tailnet.state()
+
+
+@app.post("/api/tailnet/stop")
+def tailnet_stop():
+    return tailnet.stop()
+
+
 @app.post("/api/claude/lesson")
 def claude_lesson(item: dict = Body(...)):
     store = get_store()
@@ -647,13 +705,16 @@ def claude_lesson(item: dict = Body(...)):
     if not store.has_form(sid, kind):
         raise HTTPException(400)
     transcripts = item.get("transcripts") or []
-    if not transcripts:
+    only_materials = bool(item.get("materials_only"))
+    if not transcripts and not only_materials:
         # domyślnie: transkrypcje z tych zajęć, z których nie było jeszcze lekcji
         recs = [r for r in store.snapshot()["recordings"]
                 if r.get("subject") == sid and r.get("kind") == kind and r.get("transcript")
                 and not r.get("lessons_made")]
         transcripts = [r["transcript"] for r in sorted(recs, key=lambda r: r["start"])]
-    if not transcripts:
+    if only_materials and not materials.list_materials(store, sid, kind):
+        raise HTTPException(400, "Brak materiałów — dodaj je w zakładce przedmiotu")
+    if not transcripts and not only_materials:
         raise HTTPException(400, "Brak nowych transkrypcji — wybierz je ręcznie")
     try:
         job = claude_tools.lesson_job(sid, kind, transcripts, item.get("extra", ""))
@@ -670,10 +731,6 @@ def rebuild_site():
 
 @app.post("/api/open-folder")
 def open_folder(item: dict = Body(default={})):
-    import os
-    import subprocess
-    import sys
-
     store = get_store()
     target = store.root
     if item.get("subject"):
@@ -686,14 +743,60 @@ def open_folder(item: dict = Body(default={})):
         target = store.root / "_wrzuc_nagrania"
     elif item.get("which") == "backups":
         target = backup.folder()
+    elif item.get("which") == "materials" and store.has_form(item.get("subject", ""), item.get("kind", "")):
+        target = workspace.ensure_class(store, item["subject"], item["kind"]) / materials.MATERIALS_DIR
     target.mkdir(parents=True, exist_ok=True)
+    _system_open(target)
+    return {"ok": True, "path": str(target)}
+
+
+def _system_open(target: Path) -> None:
+    """Otwiera plik/folder w programie systemowym (PowerPoint, Word, Eksplorator…)."""
     if sys.platform == "win32":
         os.startfile(target)  # noqa: S606
     elif sys.platform == "darwin":
         subprocess.Popen(["open", str(target)])
     else:
         subprocess.Popen(["xdg-open", str(target)])
-    return {"ok": True, "path": str(target)}
+
+
+# ------------------------------------------------------------------ materiały do zajęć
+
+def _materials_dir(sid: str, kind: str) -> Path:
+    store = get_store()
+    if not store.has_form(sid, kind):
+        raise HTTPException(404, "Nie ma takich zajęć")
+    return materials.folder(store, sid, kind)
+
+
+@app.post("/api/class/{sid}/{kind}/materials")
+async def materials_upload(sid: str, kind: str, files: list[UploadFile] = File(...)):
+    base = _materials_dir(sid, kind)
+    workspace.ensure_class(get_store(), sid, kind)
+    saved = [materials.save(base, f.filename or "material", f.file).name for f in files]
+    schedule_rebuild()
+    return {"saved": saved}
+
+
+@app.post("/api/class/{sid}/{kind}/materials/open")
+def materials_open(sid: str, kind: str, item: dict = Body(...)):
+    base = _materials_dir(sid, kind)
+    p = materials.resolve(base, item.get("name", ""))
+    if not p:
+        raise HTTPException(404, "Nie ma takiego pliku")
+    if item.get("reveal") and sys.platform == "win32":
+        subprocess.Popen(["explorer", "/select,", str(p)])
+    else:
+        _system_open(p)
+    return {"ok": True}
+
+
+@app.post("/api/class/{sid}/{kind}/materials/delete")
+def materials_delete(sid: str, kind: str, item: dict = Body(...)):
+    if not materials.delete(get_store(), _materials_dir(sid, kind), item.get("name", "")):
+        raise HTTPException(404, "Nie ma takiego pliku")
+    schedule_rebuild()
+    return {"ok": True}
 
 
 @app.get("/api/class/{sid}/{kind}")
@@ -724,7 +827,9 @@ def class_info(sid: str, kind: str):
         "refs": [page(p, "reference") for p in info["refs"]],
         "days": days,
         "has_mission": info["has_mission"],
-        "page": f"{base}/index.html" if (store.class_dir(sid, kind) / "index.html").exists() else None,
+        "toc": f"{base}/{info['toc']}" if info["toc"] else None,
+        "materials": materials.list_materials(store, sid, kind),
+        "page":f"{base}/index.html" if (store.class_dir(sid, kind) / "index.html").exists() else None,
     }
 
 

@@ -9,17 +9,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
 import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import jobs
+from . import jobs, materials
 from .media import NO_WINDOW
+from .config import active_project
 from .store import LANGS, TERMINOLOGY, get_store
 from .workspace import SKILL_NAME, ensure_class, skill_path
+
+log = logging.getLogger("studyflow.claude")
 
 LESSON_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Skill"
 
@@ -42,15 +47,25 @@ def clean_env() -> dict:
     return env
 
 
+_status_cache: tuple[float, dict] | None = None
+
+
 def status() -> dict:
+    """Czy Claude Code jest zainstalowany. `claude --version` tylko wypisuje numer wersji — nie łączy się
+    z modelem i nie zużywa tokenów; wynik i tak trzymamy 10 minut, żeby nie uruchamiać procesu co 30 s."""
+    global _status_cache
+    if _status_cache and time.monotonic() - _status_cache[0] < 600:
+        return _status_cache[1]
     exe = claude_exe()
     if not exe:
         return {"installed": False}
     try:
         r = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)
-        return {"installed": True, "version": r.stdout.strip(), "path": exe}
+        out = {"installed": True, "version": r.stdout.strip(), "path": exe}
     except (OSError, subprocess.TimeoutExpired):
-        return {"installed": True, "version": "?", "path": exe}
+        out = {"installed": True, "version": "?", "path": exe}
+    _status_cache = (time.monotonic(), out)
+    return out
 
 
 def _open_console(cwd: Path, title: str, args: list[str]) -> None:
@@ -93,11 +108,69 @@ def open_terminal(subject_id: str, kind: str) -> dict:
     return {"ok": True, "cwd": str(folder), "name": title}
 
 
+def session_name() -> str:
+    """Nazwa rozmowy/serwera Remote Control tego projektu (widoczna w aplikacji Claude na telefonie)."""
+    proj = active_project()
+    return f"StudyFlow - {proj['name']}" if proj else "StudyFlow"  # zwykły myślnik: bezpieczny w cmd.exe
+
+
 def open_remote_server() -> dict:
+    """Serwer Remote Control w folderze nauki: z telefonu zaczynasz dowolnie wiele nowych rozmów."""
     store = get_store()
-    _open_console(store.root, "StudyFlow – Remote", ["remote-control", "--name", "StudyFlow",
-                                                     "--permission-mode", "acceptEdits"])
-    return {"ok": True, "cwd": str(store.root)}
+    name = session_name()
+    _open_console(store.root, name + " (Remote)", ["remote-control", "--name", name,
+                                                   "--permission-mode", "acceptEdits"])
+    return {"ok": True, "cwd": str(store.root), "name": name}
+
+
+def open_root_chat() -> dict:
+    """Rozmowa z Claude w folderze nauki (wszystkie przedmioty) z włączonym Remote Control.
+
+    Wznawia ostatnią rozmowę z tego folderu (`--continue`), a gdy jej nie ma — zaczyna nową."""
+    store = get_store()
+    name = session_name()
+    args = ["--remote-control", name]
+    if sys.platform == "win32":  # `||` interpretuje cmd.exe, w którym startuje konsola
+        args = ["--continue", *args, "||", claude_exe() or "claude", *args]
+    _open_console(store.root, name, args)
+    return {"ok": True, "cwd": str(store.root), "name": name}
+
+
+AUTOSTART_MODES = ("", "chat", "server")
+
+
+def _process_cmdlines() -> list[str]:
+    if sys.platform == "win32":
+        ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+              "Get-CimInstance Win32_Process -Filter \"Name='cmd.exe' OR Name='claude.exe' OR Name='node.exe'\" "
+              "| ForEach-Object { $_.CommandLine }")
+        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps]
+    else:
+        cmd = ["ps", "-eo", "args"]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                       creationflags=NO_WINDOW)
+    return r.stdout.splitlines()
+
+
+def remote_running(name: str) -> bool:
+    """Czy rozmowa/serwer Remote Control o tej nazwie już działa (np. z poprzedniego otwarcia aplikacji)."""
+    try:
+        return any("remote-control" in c and name in c for c in _process_cmdlines())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def autostart(mode: str) -> dict | None:
+    """Wywoływane przy starcie okna projektu, gdy użytkownik to włączył w ustawieniach.
+
+    Samo uruchomienie rozmowy nie wysyła niczego do modelu — tokeny zużywa dopiero Twoja wiadomość."""
+    if mode not in ("chat", "server") or not claude_exe():
+        return None
+    name = session_name()
+    if remote_running(name):
+        log.info("Remote Control „%s” już działa — nie otwieram drugiego", name)
+        return {"ok": True, "already": True, "name": name}
+    return open_root_chat() if mode == "chat" else open_remote_server()
 
 
 def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str) -> str:
@@ -105,12 +178,19 @@ def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str
     subj = store.subject(subject_id) or {"name": subject_id}
     lang = store.effective_lang(subject_id)
     folder = store.class_dir(subject_id, kind)
-    tlist = "\n".join(f"- {store.root / t}" for t in transcripts) or "- (najnowsze w folderze transkrypcje/)"
+    tlist = "\n".join(f"- {store.root / t}" for t in transcripts) or \
+        "- (brak — tym razem oprzyj lekcje na materiałach poniżej)"
+    mats = materials.list_materials(store, subject_id, kind)
+    mlist = "\n".join(
+        f"- {store.root / m['path']}" + (f"  (tekst: {store.root / m['text_path']})" if m["text_path"] else "")
+        for m in mats) or "- (brak)"
     return (
         f"/{SKILL_NAME} Przygotuj lekcje z zajęć: {subj['name']} – {get_store().form_name(subject_id, kind)}.\n\n"
         f"Przestrzeń nauki (pracuj tylko w niej): {folder}\n"
         f"Instrukcje skilla (gdyby polecenie /{SKILL_NAME} nie zadziałało, przeczytaj ten plik): {skill_path(store)}\n"
         f"Transkrypcje do opracowania:\n{tlist}\n\n"
+        f"Materiały wrzucone przez studenta (folder materialy/, najnowsze pierwsze) — przejrzyj je i wykorzystaj "
+        f"te, które dotyczą opracowywanych zajęć:\n{mlist}\n\n"
         f"Język zajęć: {LANGS[lang['class_language']]}; język lekcji: {LANGS[lang['study_language']]}; "
         f"terminologia: {TERMINOLOGY[lang['terminology']]}.\n"
         "Pracujesz bez rozmowy z użytkownikiem (tryb w tle): nie zadawaj pytań — jeśli MISSION.md jest pusty, "
