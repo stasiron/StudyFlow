@@ -4,7 +4,8 @@
   piszesz ręcznie, ta sama rozmowa jest widoczna w aplikacji Claude na telefonie.
 - open_remote_server: okno z `claude remote-control` w folderze danych — z telefonu
   zaczynasz wiele rozmów naraz.
-- lesson_job: `claude -p` w tle, który robi lekcje skillem studyflow-teach.
+- lesson_job: `claude -p` w tle, który robi lekcje według instrukcji z resources/skill/studyflow-teach
+  (wklejonych do polecenia — w folderze nauki nie ma żadnych plików StudyFlow dla Claude).
 """
 from __future__ import annotations
 
@@ -22,11 +23,12 @@ from . import jobs, materials
 from .media import NO_WINDOW
 from .config import active_project
 from .store import LANGS, TERMINOLOGY, get_store
-from .workspace import SKILL_NAME, ensure_class, skill_path
+from .site import COURSE_FILE
+from .workspace import ensure_class, skill_text
 
 log = logging.getLogger("studyflow.claude")
 
-LESSON_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Skill"
+LESSON_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"
 
 
 @lru_cache(maxsize=1)
@@ -173,34 +175,75 @@ def autostart(mode: str) -> dict | None:
     return open_root_chat() if mode == "chat" else open_remote_server()
 
 
-def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str) -> str:
+def lesson_mode(subject_id: str, kind: str, next_n: str | None) -> str:
+    """plan — pierwszy raz: plan kursu + lekcja 1; extend — nowe zajęcia dopisane do planu;
+    next — jedna kolejna lekcja z planu, po feedbacku z poprzedniej."""
+    if next_n:
+        return "next"
+    folder = get_store().class_dir(subject_id, kind)
+    return "extend" if (folder / COURSE_FILE).is_file() else "plan"
+
+
+def _task_text(mode: str, folder: Path, next_n: str | None, feedback: str) -> str:
+    course = folder / COURSE_FILE
+    if mode == "plan":
+        return (
+            "ZADANIE: (1) Ułóż plan całego kursu z tego materiału — zwykle 8–12 krótkich lekcji, od podstaw do "
+            f"zadań typu kolokwialnego — i zapisz go w {course} (format w instrukcjach, sekcja „Plan kursu”). "
+            "(2) Zrób TYLKO lekcję 1 (plik HTML + wpis „file” w kurs.json). Pozostałe lekcje zostaw w planie z "
+            "\"file\": null — student poprosi o każdą osobno, po przerobieniu poprzedniej. Nie twórz ich plików.")
+    if mode == "extend":
+        return (
+            f"ZADANIE: Kurs już istnieje ({course}). Dopisz do planu lekcje obejmujące nowe zajęcia z listy poniżej "
+            "(\"file\": null). Możesz poprawić kolejność, tytuły i cele lekcji jeszcze nieprzygotowanych; lekcji, które "
+            "już mają plik, nie zmieniaj. Nie twórz plików lekcji — student poprosi o nie po kolei.")
+    fb = feedback.strip() or "(student nie napisał nic — przyjmij, że poprzednia lekcja poszła dobrze)"
+    return (
+        f"ZADANIE: Zrób TYLKO lekcję {next_n} z planu kursu {course}.\n"
+        f"Feedback studenta po poprzedniej lekcji:\n{fb}\n\n"
+        "Najpierw: zapisz z tego feedbacku learning-record do poprzedniej lekcji i oznacz ją w kurs.json "
+        "\"done\": true. Dopasuj lekcję do feedbacku (to, co było trudne, powtórz w nowym ujęciu; to, co poszło "
+        "gładko, tylko krótko przypomnij). Jeśli feedback to uzasadnia, popraw też plan dalszych, jeszcze "
+        f"nieprzygotowanych lekcji. Potem napisz lekcję {next_n} i wpisz jej plik w kurs.json. Innych lekcji nie twórz.")
+
+
+def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str,
+                  next_n: str | None = None, feedback: str = "") -> str:
+    """Zadanie dla `claude -p` (bez instrukcji lekcji — te dokleja lesson_job)."""
     store = get_store()
     subj = store.subject(subject_id) or {"name": subject_id}
     lang = store.effective_lang(subject_id)
     folder = store.class_dir(subject_id, kind)
-    tlist = "\n".join(f"- {store.root / t}" for t in transcripts) or \
-        "- (brak — tym razem oprzyj lekcje na materiałach poniżej)"
+    mode = lesson_mode(subject_id, kind, next_n)
+    if mode == "next":
+        tlist = f"- wszystkie w {folder / 'transkrypcje'} (weź te, których dotyczy lekcja {next_n})"
+    else:
+        tlist = "\n".join(f"- {store.root / t}" for t in transcripts) or \
+            "- (brak — tym razem oprzyj lekcje na materiałach poniżej)"
     mats = materials.list_materials(store, subject_id, kind)
     mlist = "\n".join(
         f"- {store.root / m['path']}" + (f"  (tekst: {store.root / m['text_path']})" if m["text_path"] else "")
         for m in mats) or "- (brak)"
+    glossary = (subj.get("glossary") or "").strip() or "(brak)"
     return (
-        f"/{SKILL_NAME} Przygotuj lekcje z zajęć: {subj['name']} – {get_store().form_name(subject_id, kind)}.\n\n"
+        f"Kurs z zajęć: {subj['name']} – {store.form_name(subject_id, kind)}.\n\n"
+        f"{_task_text(mode, folder, next_n, feedback)}\n\n"
         f"Przestrzeń nauki (pracuj tylko w niej): {folder}\n"
-        f"Instrukcje skilla (gdyby polecenie /{SKILL_NAME} nie zadziałało, przeczytaj ten plik): {skill_path(store)}\n"
-        f"Transkrypcje do opracowania:\n{tlist}\n\n"
+        f"Transkrypcje:\n{tlist}\n\n"
         f"Materiały wrzucone przez studenta (folder materialy/, najnowsze pierwsze) — przejrzyj je i wykorzystaj "
         f"te, które dotyczą opracowywanych zajęć:\n{mlist}\n\n"
-        f"Język zajęć: {LANGS[lang['class_language']]}; język lekcji: {LANGS[lang['study_language']]}; "
-        f"terminologia: {TERMINOLOGY[lang['terminology']]}.\n"
+        f"Ustawienia: język zajęć — {LANGS[lang['class_language']]}; język nauki (lekcji) — "
+        f"{LANGS[lang['study_language']]}; terminologia — {TERMINOLOGY[lang['terminology']]}.\n"
+        f"Słowniczek / słowa kluczowe przedmiotu podane przez studenta:\n{glossary}\n\n"
         "Pracujesz bez rozmowy z użytkownikiem (tryb w tle): nie zadawaj pytań — jeśli MISSION.md jest pusty, "
         "zapisz roboczą misję wynikającą z przedmiotu i zaznacz w NOTES.md, że użytkownik ma ją potwierdzić. "
-        "Na końcu wypisz listę utworzonych plików.\n"
+        "Na końcu wypisz listę utworzonych lub zmienionych plików.\n"
         + (f"\nDodatkowe życzenia użytkownika: {extra.strip()}\n" if extra.strip() else "")
     )
 
 
-def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = "") -> jobs.Job:
+def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = "",
+               next_n: str | None = None, feedback: str = "") -> jobs.Job:
     from . import site  # noqa: PLC0415
 
     exe = claude_exe()
@@ -208,17 +251,20 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
         raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`).")
     store = get_store()
     ensure_class(store, subject_id, kind)
-    title = "Lekcje: " + class_title(subject_id, kind)
-    job = jobs._register(jobs.Job("lesson", title, {"subject": subject_id, "kind": kind,
+    mode = lesson_mode(subject_id, kind, next_n)
+    what = {"plan": "Plan kursu i lekcja 1", "extend": "Nowe zajęcia w planie", "next": f"Lekcja {next_n}"}[mode]
+    title = f"{what}: " + class_title(subject_id, kind)
+    job = jobs._register(jobs.Job("lesson", title, {"subject": subject_id, "kind": kind, "mode": mode,
                                                      "transcripts": transcripts}))
-    prompt = lesson_prompt(subject_id, kind, transcripts, extra)
+    task = lesson_prompt(subject_id, kind, transcripts, extra, next_n, feedback)
+    prompt = f"{task}\n---\nInstrukcje tworzenia lekcji (stosuj je):\n\n{skill_text()}\n"
 
     def run(job: jobs.Job):
         # polecenie idzie przez stdin: na Windows `claude` to claude.CMD, a cmd.exe ucina
         # argumenty wieloliniowe
         cmd = [exe, "-p", "--permission-mode", "acceptEdits", "--allowedTools", LESSON_TOOLS,
                "--output-format", "stream-json", "--verbose", "--name", title]
-        job.log("[polecenie]\n" + prompt)
+        job.log("[polecenie]\n" + task + "\n(+ instrukcje tworzenia lekcji StudyFlow)")
         job.progress = None
         job.stage = "Claude pracuje…"
         final: dict = {}

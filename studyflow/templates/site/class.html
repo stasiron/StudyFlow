@@ -1,61 +1,93 @@
 {% extends "base.html" %}
 {% block title %}{{ subject.name }} — {{ form_name(subject.id, kind) }}{% endblock %}
 {% block body %}
+{% set c = cd.course %}
 <div class="crumbs"><a href="{{ root }}index.html">Nauka</a> › <a href="../index.html">{{ subject.name }}</a> › {{ form_name(subject.id, kind) }}</div>
-<h1>{{ subject.name }} — {{ form_name(subject.id, kind) }}</h1>
-<p class="sub">{{ cd.lessons|length }} lekcji · {{ cd.materials|length }} materiałów
-{% for p in plan %} · {{ weekdays[p.weekday] }} {{ p.start }}–{{ p.end }}{% endfor %}</p>
+<header class="page-head">
+  <div class="kicker">{{ subject.name }} · {{ form_name(subject.id, kind) }}</div>
+  <h1>{{ c.title if c and c.title else 'Spis lekcji' }}</h1>
+  {% if c and c.subtitle %}<p class="subtitle">{{ c.subtitle }}</p>{% endif %}
+  <div class="meta">{% if c and c.total %}{{ c.ready }} z {{ c.total }} lekcji gotowe · {% else %}{{ cd.lessons|length|lekcje }} · {% endif %}{{ cd.materials|length }} materiałów{% for p in plan %} · {{ weekdays[p.weekday] }} {{ p.start }}–{{ p.end }}{% endfor %}</div>
+</header>
 
-{% if cd.toc %}<p><a class="chip" href="{{ cd.toc }}">Spis lekcji (kurs) →</a></p>{% endif %}
+{% if c and c.error %}
+<div class="warn"><span class="box-title">Nie da się odczytać planu kursu</span>Plik <code>kurs.json</code> jest uszkodzony ({{ c.error }}). Poproś Claude o jego poprawienie.</div>
+{% endif %}
 
-<div class="two">
-<section>
-  <h2>Zajęcia wg dat</h2>
-  {% for day, v in cd.days %}
-  <div class="card day">
-    <h3>{{ day|pl_date }}</h3>
-    {% if v.lessons %}
-    <ul class="list">
-      {% for l in v.lessons %}<li><span class="when">lekcja</span><a href="lessons/{{ l.file }}">{{ l.title }}</a></li>{% endfor %}
-    </ul>
-    {% endif %}
-    <div class="row" style="margin-top:8px">
-    {% for r in v.recordings %}
-      {% if r.transcript_html %}<a class="chip" href="{{ r.transcript_html }}">Transkrypcja {{ r.start[11:16] }}</a>
-      {% elif r.status == 'error' %}<span class="chip warn">Błąd transkrypcji {{ r.start[11:16] }}</span>
-      {% else %}<span class="pill">Nagranie {{ r.start[11:16] }} — {{ {'ready':'czeka','queued':'w kolejce','transcribing':'transkrypcja trwa'}.get(r.status, r.status) }}</span>{% endif %}
-    {% endfor %}
-    </div>
+{% if c and c.lessons %}
+  {% if c.now %}
+  <div class="goal"><span class="box-title">Teraz</span>
+    <a href="lessons/{{ c.now.file }}">Lekcja {{ c.now.n }}: {{ c.now.title }}</a>{% if c.now.time %} · {{ c.now.time }}{% endif %}
+    {% if c.now.goal %}<div class="muted">{{ c.now.goal }}</div>{% endif %}
   </div>
-  {% else %}
-  <div class="card"><p class="empty">Jeszcze nic tu nie ma. Wrzuć nagranie w panelu StudyFlow.</p></div>
-  {% endfor %}
-</section>
-<section>
-  <h2>Materiały z zajęć</h2>
-  <div class="card">
-  {% if cd.materials %}
-    <ul class="list">{% for m in cd.materials %}<li><span class="when">{{ m.ext|upper }}</span><a href="materialy/{{ m.name|urlencode }}">{{ m.name }}</a></li>{% endfor %}</ul>
-  {% else %}<p class="empty">Wrzuć slajdy, PDF-y lub zdjęcia tablicy do folderu <code>materialy</code> albo w aplikacji StudyFlow.</p>{% endif %}
-  </div>
-  <h2>Ściągi i słowniczek</h2>
-  <div class="card">
-  {% if cd.refs %}
-    <ul class="list">{% for r in cd.refs %}<li><a href="reference/{{ r.file }}">{{ r.title }}</a></li>{% endfor %}</ul>
-  {% else %}<p class="empty">Pojawią się razem z lekcjami.</p>{% endif %}
-  </div>
-  {% if events %}
-  <h2>Terminy</h2>
-  <div class="card"><ul class="list">
-  {% for e in events %}<li><span class="when">{{ e.date[8:10] }}.{{ e.date[5:7] }}</span> <span class="chip warn">{{ EVENT_KINDS.get(e.kind) }}</span> {{ e.title }}</li>{% endfor %}
-  </ul></div>
   {% endif %}
-  <h2>Wszystkie lekcje</h2>
-  <div class="card">
-  {% if cd.lessons %}
-    <ul class="list">{% for l in cd.lessons %}<li><a href="lessons/{{ l.file }}">{{ l.title }}</a></li>{% endfor %}</ul>
-  {% else %}<p class="empty">Brak.</p>{% endif %}
+  {% for part, items in c.parts %}
+  {% if part %}<h3 class="part">{{ part }}</h3>{% endif %}
+  <ol class="toc">
+    {% for l in items %}
+    <li><span class="num">Lekcja {{ l.n }}</span>
+      <span class="grow">{% if l.file %}<a href="lessons/{{ l.file }}">{{ l.title }}</a>{% else %}<span class="soon">{{ l.title }} (wkrótce)</span>{% endif %}
+        {% if l.state == 'done' %}<span class="badge done">✓ przerobiona</span>
+        {% elif l.state == 'now' %}<span class="badge core">teraz{% if l.time %} · {{ l.time }}{% endif %}</span>
+        {% elif l.time %}<span class="badge opt">{{ l.time }}</span>{% endif %}
+        {% if l.goal %}<span class="note">{{ l.goal }}</span>{% endif %}</span></li>
+    {% endfor %}
+  </ol>
+  {% endfor %}
+  {% if c.next %}
+  <div class="ask"><span class="box-title">Następna lekcja</span>
+    Lekcja {{ c.next.n }} („{{ c.next.title }}”) powstanie, gdy o nią poprosisz: w StudyFlow → {{ subject.name }} → <em>Zrób lekcję {{ c.next.n }}</em>.
+    Napisz tam, jak poszła poprzednia (wynik quizu, co było niejasne) — Claude dopasuje do tego kolejną lekcję.
   </div>
-</section>
-</div>
+  {% endif %}
+{% endif %}
+
+{% if cd.extra_lessons %}
+<h2>{{ 'Inne lekcje' if c and c.lessons else 'Lekcje' }}</h2>
+<ol class="toc">
+  {% for l in cd.extra_lessons %}<li><span class="num">{{ l.source_date[8:10] }}.{{ l.source_date[5:7] }}</span><span class="grow"><a href="lessons/{{ l.file }}">{{ l.title }}</a></span></li>{% endfor %}
+</ol>
+{% elif not (c and c.lessons) %}
+<p class="empty">Jeszcze nie ma lekcji. W StudyFlow kliknij „Zrób lekcje” — Claude najpierw ułoży plan kursu, a potem przygotuje pierwszą lekcję.</p>
+{% endif %}
+{% if cd.toc %}<p class="links"><a href="{{ cd.toc }}">Spis lekcji ułożony w rozmowie z Claude →</a></p>{% endif %}
+
+{% if cd.refs %}
+<h2>Ściągi i słowniczek</h2>
+<ol class="toc">
+  {% for r in cd.refs %}<li><span class="num">Ściąga</span><span class="grow"><a href="reference/{{ r.file }}">{{ r.title }}</a></span></li>{% endfor %}
+</ol>
+{% endif %}
+
+{% if events %}
+<h2>Terminy</h2>
+<ol class="toc">
+{% for e in events %}<li><span class="num">{{ e.date[8:10] }}.{{ e.date[5:7] }}</span><span class="grow"><span class="badge warn">{{ EVENT_KINDS.get(e.kind) }}</span> {{ e.title }}</span></li>{% endfor %}
+</ol>
+{% endif %}
+
+<h2>Materiały z zajęć</h2>
+{% if cd.materials %}
+<ol class="toc">
+  {% for m in cd.materials %}<li><span class="num">{{ m.ext|upper }}</span><span class="grow"><a href="materialy/{{ m.name|urlencode }}">{{ m.name }}</a></span></li>{% endfor %}
+</ol>
+{% else %}<p class="empty">Wrzuć slajdy, PDF-y lub zdjęcia tablicy do folderu <code>materialy</code> albo w aplikacji StudyFlow.</p>{% endif %}
+
+<h2>Zajęcia wg dat</h2>
+{% set ns = namespace(any=false) %}
+<ol class="toc">
+{% for day, v in cd.days if v.recordings %}
+  {% set ns.any = true %}
+  <li><span class="num">{{ day[8:10] }}.{{ day[5:7] }}</span>
+    <span class="grow">{{ day|pl_date|capitalize }}
+    <span class="links">
+    {% for r in v.recordings %}
+      {% if r.transcript_html %}<a href="{{ r.transcript_html }}">Transkrypcja {{ r.start[11:16] }}</a>
+      {% elif r.status == 'error' %}<span class="badge warn">błąd transkrypcji {{ r.start[11:16] }}</span>
+      {% else %}<span class="badge opt">nagranie {{ r.start[11:16] }} — {{ {'ready':'czeka','queued':'w kolejce','transcribing':'transkrypcja trwa'}.get(r.status, r.status) }}</span>{% endif %}
+    {% endfor %}
+    </span></span></li>
+{% endfor %}
+</ol>
+{% if not ns.any %}<p class="empty">Jeszcze nie ma nagrań. Wrzuć nagranie w StudyFlow.</p>{% endif %}
 {% endblock %}

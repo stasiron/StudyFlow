@@ -1,69 +1,103 @@
-/* StudyFlow — styl stron nauki (strona główna, przedmioty, zajęcia) */
+/* StudyFlow — styl stron nauki (strona główna, przedmiot, zajęcia, transkrypcja).
+   Ten sam język co lekcje (lekcja.css): papierowe tło, Source Serif 4 + Inter, wąska kolumna,
+   cienkie linie zamiast kart, ramki z lewą krawędzią. */
+@import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=Inter:wght@400;600&display=swap');
+
 :root {
-  --bg: #f7f6f2;
-  --card: #ffffff;
-  --ink: #1d1f24;
-  --muted: #6b6f78;
-  --line: #e3e1da;
-  --accent: #4f6bed;
-  --accent-soft: #e8ecfd;
-  --warn: #b5541c;
-  --warn-soft: #fbeee5;
-  --ok: #2e7d57;
-  --radius: 14px;
-  --shadow: 0 1px 2px rgba(20, 20, 30, .05), 0 4px 16px rgba(20, 20, 30, .05);
+  --bg: #fffff8;
+  --fg: #1d1d1b;
+  --muted: #6b6b63;
+  --rule: #d9d6c7;
+  --accent: #a3341f;
+  --accent-soft: #f6e9e3;
+  --ok: #2f6b3a;
+  --ok-soft: #e5f1e6;
+  --bad: #9b2226;
+  --bad-soft: #f8e3e3;
+  --box: #f4f1e6;
+  --serif: 'Source Serif 4', Georgia, 'Times New Roman', serif;
+  --sans: 'Inter', system-ui, 'Segoe UI', sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #15171b; --card: #1e2127; --ink: #e9e9ec; --muted: #9aa0ab; --line: #2d313a;
-    --accent: #8ea2ff; --accent-soft: #262d4a; --warn: #f0a070; --warn-soft: #3a2a20; --ok: #6fcf9f;
-    --shadow: none; color-scheme: dark;
+    --bg: #1b1a17; --fg: #ebe8dd; --muted: #a29f93; --rule: #3b3932;
+    --accent: #e6876d; --accent-soft: #3a2721; --ok: #8cc79a; --ok-soft: #1f3223;
+    --bad: #e88a8d; --bad-soft: #3a2223; --box: #24231f; color-scheme: dark;
   }
 }
+
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
-body {
-  margin: 0; background: var(--bg); color: var(--ink);
-  font: 16px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
-}
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; }
-.wrap { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
-.crumbs { font-size: 14px; color: var(--muted); margin-bottom: 8px; }
-.crumbs a { color: var(--muted); }
-h1 { font-size: 30px; line-height: 1.2; margin: 4px 0 4px; letter-spacing: -.01em; }
-h2 { font-size: 18px; margin: 32px 0 12px; }
-.sub { color: var(--muted); margin: 0 0 8px; }
-.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
-.card {
-  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 16px 18px; box-shadow: var(--shadow); min-width: 0;
-}
-.card h3 { margin: 0 0 6px; font-size: 18px; }
-.card .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
-.kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.chip {
-  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
-  background: var(--accent-soft); color: var(--accent); font-size: 14px; white-space: nowrap;
-}
-.chip.warn { background: var(--warn-soft); color: var(--warn); }
-.chip .n { font-variant-numeric: tabular-nums; opacity: .8; }
-.list { list-style: none; margin: 0; padding: 0; }
-.list li { padding: 10px 0; border-top: 1px solid var(--line); display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
-.list li:first-child { border-top: 0; }
-.when { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 96px; font-size: 14px; }
+html { font-size: 19px; -webkit-text-size-adjust: 100%; }
+@media (max-width: 520px) { html { font-size: 17px; } }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--serif); line-height: 1.6; }
+main { max-width: 42rem; margin: 0 auto; padding: 2.4rem 1rem 5rem; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+
+/* Okruszki nad nagłówkiem */
+.crumbs { font-family: var(--sans); font-size: .75rem; color: var(--muted); margin-bottom: 1.4rem; }
+.crumbs a { color: var(--muted); text-decoration: none; }
+.crumbs a:hover { color: var(--fg); text-decoration: underline; }
+
+/* Nagłówek strony — jak w lekcji */
+header.page-head { border-bottom: 1px solid var(--rule); margin-bottom: 1.6rem; padding-bottom: 1rem; }
+.kicker { font-family: var(--sans); font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; color: var(--accent); }
+h1 { font-weight: 400; font-size: 2.1rem; line-height: 1.2; margin: .3rem 0 .6rem; }
+h2 { font-weight: 400; font-style: italic; font-size: 1.45rem; margin: 2.6rem 0 .6rem; }
+h3 { font-weight: 600; font-size: 1.05rem; margin: 1.6rem 0 .3rem; }
+.subtitle { color: var(--muted); font-style: italic; margin: 0; }
+.meta { font-family: var(--sans); font-size: .75rem; color: var(--muted); margin-top: .7rem; }
 .muted { color: var(--muted); }
-.empty { color: var(--muted); font-style: italic; }
-.day { margin-top: 18px; }
-.day h3 { font-size: 15px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
-.day h3::first-letter { text-transform: uppercase; }
-.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.pill { font-size: 13px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); color: var(--muted); }
-.two { display: grid; gap: 14px; grid-template-columns: 1fr; }
-@media (min-width: 820px) { .two { grid-template-columns: 2fr 1fr; } }
-footer { margin-top: 48px; font-size: 13px; color: var(--muted); }
-.transcript p { margin: 0 0 12px; max-width: 75ch; }
-.transcript .ts { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; margin-right: 6px; }
-.transcript .sp { color: var(--accent); }
-.transcript .meta { color: var(--muted); font-size: 14px; }
+.empty { color: var(--muted); font-style: italic; margin: .4rem 0; }
+.dot { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .5rem; vertical-align: .1rem; }
+
+/* Ramki */
+.goal, .key, .warn, .ask {
+  border-left: 3px solid var(--accent); background: var(--box);
+  padding: .8rem 1.1rem; margin: 1.4rem 0; border-radius: 0 6px 6px 0;
+}
+.goal { background: var(--accent-soft); }
+.key { border-color: var(--fg); }
+.warn { border-color: var(--bad); background: var(--bad-soft); }
+.ask { border-color: var(--muted); font-size: .92rem; }
+.box-title { font-family: var(--sans); font-size: .7rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); display: block; margin-bottom: .3rem; }
+.goal ol, .key ol, .goal ul, .key ul { margin: .3rem 0; padding-left: 1.2rem; }
+
+/* Spis: wiersze rozdzielone linią, po lewej mała etykieta (data, numer, typ) */
+ol.toc, ul.toc { list-style: none; padding: 0; margin: .4rem 0; }
+.toc li { display: flex; gap: 1rem; align-items: baseline; padding: .6rem 0; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
+.toc li:first-child { border-top: 1px solid var(--rule); }
+.toc .num { font-family: var(--sans); font-size: .72rem; color: var(--accent); min-width: 4.2rem; text-transform: uppercase; letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+.toc .num.dotcol { min-width: .6rem; }
+.toc .grow { flex: 1; min-width: 12rem; }
+.toc .soon { color: var(--muted); }
+.toc .note { display: block; font-size: .88rem; color: var(--muted); font-style: italic; }
+.toc .forms { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin-top: .2rem; font-family: var(--sans); font-size: .8rem; }
+.toc .forms .n { color: var(--muted); }
+
+/* Plakietki */
+.badge { font-family: var(--sans); font-size: .68rem; letter-spacing: .04em; padding: .12rem .5rem; border-radius: 999px; white-space: nowrap; vertical-align: middle; }
+.toc .grow > .badge, .goal .badge { margin-left: .35rem; }
+.badge.core { background: var(--accent); color: var(--bg); font-weight: 600; }
+.badge.opt { border: 1px solid var(--rule); color: var(--muted); }
+.badge.done { background: var(--ok-soft); color: var(--ok); }
+.badge.warn { background: var(--bad-soft); color: var(--bad); }
+.links { display: flex; flex-wrap: wrap; gap: .4rem .9rem; font-family: var(--sans); font-size: .8rem; }
+
+/* Część kursu */
+h3.part { font-family: var(--sans); font-weight: 600; font-size: .72rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin: 1.6rem 0 .2rem; }
+
+/* Transkrypcja */
+.transcript p { margin: 0 0 .8rem; }
+.transcript .ts { font-family: var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; font-size: .72rem; margin-right: .4rem; }
+.transcript .sp { color: var(--accent); font-family: var(--sans); font-size: .85rem; }
+.transcript .meta { display: inline; }
+
+footer { border-top: 1px solid var(--rule); margin-top: 3rem; padding-top: 1rem; font-family: var(--sans); font-size: .72rem; color: var(--muted); }
+
+@media print {
+  html { font-size: 11pt; }
+  body { background: #fff; color: #000; }
+  main { max-width: none; padding: 0; }
+  a { color: #000; }
+}

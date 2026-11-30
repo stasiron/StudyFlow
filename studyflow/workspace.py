@@ -1,4 +1,4 @@
-"""Struktura przestrzeni nauki w folderze danych + pliki kontekstu dla Claude."""
+"""Struktura przestrzeni nauki w folderze danych (bez plików kontekstu dla Claude)."""
 from __future__ import annotations
 
 import logging
@@ -6,8 +6,8 @@ import shutil
 from pathlib import Path
 
 from .config import PACKAGE_DIR
-from .materials import MATERIALS_DIR, TEXT_DIR
-from .store import LANGS, SUBJECTS_DIR, TERMINOLOGY, Store
+from .materials import MATERIALS_DIR
+from .store import SUBJECTS_DIR, Store
 
 log = logging.getLogger("studyflow.workspace")
 
@@ -17,8 +17,44 @@ SKILL_SRC = PACKAGE_DIR / "resources" / "skill" / SKILL_NAME
 ASSETS_SRC = PACKAGE_DIR / "resources" / "site_assets"
 
 
-def skill_path(store: Store) -> Path:
-    return store.root / ".claude" / "skills" / SKILL_NAME / "SKILL.md"
+def skill_text() -> str:
+    """Instrukcje lekcji (bez nagłówka YAML) — wklejane do polecenia zadania „Claude: lekcje” w tle.
+
+    Skill NIE jest instalowany w folderze nauki: zwykła rozmowa z Claude ma tam działać jak w każdym
+    innym folderze, bez wiedzy o StudyFlow i z Twoimi własnymi skillami (np. /teach)."""
+    text = (SKILL_SRC / "SKILL.md").read_text(encoding="utf-8")
+    if text.startswith("---"):
+        text = text.split("---", 2)[2]
+    return text.strip()
+
+
+# Pliki, które starsze wersje StudyFlow zapisywały w folderze nauki — usuwamy je, ale tylko gdy
+# wciąż mają treść wygenerowaną przez aplikację (plik zmieniony ręcznie zostaje).
+_LEGACY_ROOT_MARK = "# Folder nauki StudyFlow"
+_LEGACY_CLASS_MARK = "To jest przestrzeń nauki StudyFlow"
+
+
+def _remove_generated(path: Path, mark: str) -> None:
+    try:
+        if path.is_file() and mark in path.read_text(encoding="utf-8")[:400]:
+            path.unlink()
+    except OSError as e:
+        log.warning("Nie usunięto starego %s: %s", path, e)
+
+
+def _remove_legacy(store: Store) -> None:
+    _remove_generated(store.root / "CLAUDE.md", _LEGACY_ROOT_MARK)
+    skills = store.root / ".claude" / "skills"
+    shutil.rmtree(skills / SKILL_NAME, ignore_errors=True)
+    for d in (skills, store.root / ".claude"):  # puste foldery po skillu
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    sdir = store.root / SUBJECTS_DIR
+    if sdir.is_dir():
+        for f in sdir.glob("*/*/CLAUDE.md"):
+            _remove_generated(f, _LEGACY_CLASS_MARK)
 
 
 def _sync_dir(src: Path, dst: Path, prune: bool = True) -> None:
@@ -37,27 +73,14 @@ def _sync_dir(src: Path, dst: Path, prune: bool = True) -> None:
 
 
 def ensure_root(store: Store) -> None:
-    """Kopiuje skill i wspólne style do folderu danych (aktualizowane przy każdym starcie).
+    """Kopiuje wspólne style lekcji do folderu danych (aktualizowane przy każdym starcie).
 
     Błąd kopiowania nie blokuje startu aplikacji — zostaje poprzednia wersja plików, a powód trafia do logu."""
-    try:
-        _sync_dir(SKILL_SRC, store.root / ".claude" / "skills" / SKILL_NAME)
-    except OSError as e:
-        log.warning("Nie zaktualizowano skilla %s: %s", SKILL_NAME, e)
+    _remove_legacy(store)
     try:
         _sync_dir(ASSETS_SRC, store.root / "_assets", prune=False)
     except OSError as e:
         log.warning("Nie zaktualizowano stylów lekcji (_assets): %s", e)
-
-    st = store.settings
-    (store.root / "CLAUDE.md").write_text(
-        ROOT_CLAUDE.format(
-            study=LANGS.get(st["study_language"], st["study_language"]),
-            term=TERMINOLOGY.get(st["terminology"], st["terminology"]),
-            cls=LANGS.get(st["class_language"], st["class_language"]),
-        ),
-        encoding="utf-8",
-    )
     for subj in store.snapshot()["subjects"]:
         for f in subj.get("forms") or []:
             if store.class_dir(subj["id"], f["id"]).exists():
@@ -68,57 +91,4 @@ def ensure_class(store: Store, subject_id: str, kind: str) -> Path:
     folder = store.class_dir(subject_id, kind)
     for sub in CLASS_SUBDIRS:
         (folder / sub).mkdir(parents=True, exist_ok=True)
-    subj = store.subject(subject_id) or {"name": subject_id, "glossary": ""}
-    lang = store.effective_lang(subject_id)
-    (folder / "CLAUDE.md").write_text(
-        CLASS_CLAUDE.format(
-            subject=subj["name"],
-            kind=store.form_name(subject_id, kind),
-            cls=LANGS.get(lang["class_language"], lang["class_language"]),
-            study=LANGS.get(lang["study_language"], lang["study_language"]),
-            term=TERMINOLOGY.get(lang["terminology"], lang["terminology"]),
-            skill=f"../../../.claude/skills/{SKILL_NAME}/SKILL.md",
-            materials=MATERIALS_DIR, text_dir=TEXT_DIR,
-            glossary=(subj.get("glossary") or "").strip() or "(brak — uzupełnij w StudyFlow → Plan zajęć → przedmiot)",
-        ),
-        encoding="utf-8",
-    )
     return folder
-
-
-ROOT_CLAUDE = """# Folder nauki StudyFlow
-
-Ten folder jest zarządzany przez aplikację StudyFlow. Struktura:
-
-- `index.html` — strona główna (generowana przez StudyFlow, nie edytuj ręcznie)
-- `{subjects_dir}/<przedmiot>/<typ>/` — przestrzeń nauki dla przedmiotu i typu zajęć
-  (wyklad, cwiczenia, laboratorium, ogolny). Każda ma własny `CLAUDE.md`.
-- `_assets/lekcja.css` — wspólny styl wszystkich lekcji.
-
-Ustawienia języka (domyślne): zajęcia — {{cls}}; nauka — {{study}}; terminologia — {{term}}.
-
-Gdy użytkownik prosi o lekcję, notatki lub powtórkę, używaj skilla `/{skill}`
-(plik `.claude/skills/{skill}/SKILL.md`). Nie zmieniaj plików `index.html` ani `studyflow.json`
-— StudyFlow sam odbuduje strony, gdy pojawią się nowe lekcje.
-""".format(subjects_dir=SUBJECTS_DIR, skill=SKILL_NAME)
-
-CLASS_CLAUDE = """# {subject} — {kind}
-
-To jest przestrzeń nauki StudyFlow dla przedmiotu **{subject}**, zajęcia: **{kind}**.
-
-- Język zajęć (nagrań): {cls}
-- Język nauki (lekcji): {study}
-- Terminologia: {term}
-
-Pliki:
-- `transkrypcje/*.md` — transkrypcje nagrań (WhisperX, z podziałem na mówców). Nazwa zaczyna się od daty.
-- `{materials}/` — materiały wrzucone przez użytkownika (slajdy, PDF-y, zdjęcia tablicy, notatki, zadania).
-  Czytaj je razem z transkrypcjami. Tekst z plików .docx/.pptx/.xlsx/.odt/.odp jest w `{materials}/{text_dir}/*.md`.
-- `lessons/`, `reference/`, `learning-records/`, `assets/`, `MISSION.md`, `NOTES.md`, `RESOURCES.md` — przestrzeń nauki.
-
-Instrukcje tworzenia lekcji: `{skill}` (skill `/studyflow-teach`). Postępuj według nich zawsze,
-gdy użytkownik prosi o lekcję, powtórkę, quiz albo notatki z zajęć.
-
-Słowniczek / słowa kluczowe przedmiotu podane przez użytkownika:
-{glossary}
-"""

@@ -6,6 +6,7 @@ z panelu (http://localhost) i po dwukliku z dysku.
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 import threading
@@ -42,6 +43,15 @@ def pl_date(d: date | str | None) -> str:
 
 
 env.filters["pl_date"] = pl_date
+
+
+def lekcje(n: int) -> str:
+    """1 lekcja, 2 lekcje, 5 lekcji."""
+    few = n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14)
+    return f"{n} {'lekcja' if n == 1 else 'lekcje' if few else 'lekcji'}"
+
+
+env.filters["lekcje"] = lekcje
 _form_names: dict[tuple[str, str], str] = {}
 
 
@@ -71,6 +81,8 @@ env.filters["repeat_label"] = repeat_label
 env.globals["EVENT_KINDS"] = EVENT_KINDS
 
 TOC_FILE = "spis-lekcji.html"
+COURSE_FILE = "kurs.json"  # plan kursu: pisze go Claude (zadanie „Zrób lekcje”), czyta StudyFlow
+COURSE_JS = "kurs.js"      # to samo dla nawigacji w lekcjach (_assets/nav.js) — działa też po dwukliku z dysku
 _TITLE = re.compile(r"<title>(.*?)</title>", re.I | re.S)
 _SOURCE = re.compile(r'<meta\s+name=["\']studyflow-source["\']\s+content=["\']([^"\']+)', re.I)
 _DATE_IN = re.compile(r"(20\d{2}-\d{2}-\d{2})")
@@ -115,6 +127,51 @@ def _render_transcript_html(md_path: Path, back: str) -> Path:
     return out
 
 
+def load_course(folder: Path) -> dict | None:
+    """Plan kursu z kurs.json. Lekcja ma link tylko wtedy, gdy jej plik naprawdę istnieje w lessons/."""
+    path = folder / COURSE_FILE
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        items = raw.get("lessons") if isinstance(raw, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("brak listy „lessons”")
+    except (OSError, ValueError) as e:
+        log.warning("Nieczytelny %s: %s", path, e)
+        return {"error": str(e)[:200], "lessons": [], "parts": [], "total": 0, "ready": 0}
+    lessons = []
+    for item in items:
+        if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+            continue
+        name = Path(str(item.get("file") or "")).name
+        ready = bool(name) and (folder / "lessons" / name).is_file()
+        lessons.append({
+            "n": str(item.get("n") or len(lessons) + 1), "title": str(item["title"]).strip(),
+            "goal": str(item.get("goal") or "").strip(), "part": str(item.get("part") or "").strip(),
+            "time": str(item.get("time") or "").strip(), "file": name if ready else None,
+            "done": bool(item.get("done")) and ready,
+        })
+    now = next((x for x in lessons if x["file"] and not x["done"]), None)
+    nxt = next((x for x in lessons if not x["file"]), None)
+    for x in lessons:
+        x["state"] = "done" if x["done"] else "now" if x is now else "ready" if x["file"] else "soon"
+    parts: list[tuple[str, list]] = []
+    for x in lessons:
+        if not parts or parts[-1][0] != x["part"]:
+            parts.append((x["part"], []))
+        parts[-1][1].append(x)
+    return {"title": str(raw.get("title") or "").strip(), "subtitle": str(raw.get("subtitle") or "").strip(),
+            "lessons": lessons, "parts": parts, "now": now, "next": nxt,
+            "total": len(lessons), "ready": sum(1 for x in lessons if x["file"])}
+
+
+def _course_js(course: dict | None) -> str:
+    lessons = [{"n": x["n"], "title": x["title"], "file": x["file"]} for x in (course or {}).get("lessons", [])]
+    return ("/* Wygenerowane przez StudyFlow z kurs.json — nie edytuj. */\nwindow.KURS = "
+            + json.dumps({"lessons": lessons}, ensure_ascii=False) + ";\n")
+
+
 def class_data(store: Store, data: dict, sid: str, kind: str) -> dict[str, Any]:
     folder = store.class_dir(sid, kind)
     lessons = sorted((_html_info(p) for p in (folder / "lessons").glob("*.html")), key=lambda x: x["file"])
@@ -134,8 +191,11 @@ def class_data(store: Store, data: dict, sid: str, kind: str) -> dict[str, Any]:
     for les in lessons:
         days[les["source_date"]]["lessons"].append(les)
     ordered = sorted(days.items(), key=lambda kv: kv[0], reverse=True)
+    course = load_course(folder)
+    in_course = {x["file"] for x in (course or {}).get("lessons", []) if x["file"]}
     return {
-        "lessons": lessons, "refs": refs, "days": ordered,
+        "lessons": lessons, "refs": refs, "days": ordered, "course": course,
+        "extra_lessons": [x for x in lessons if x["file"] not in in_course],
         "materials": materials.list_materials(store, sid, kind) if folder.exists() else [],
         "has_mission": (folder / "MISSION.md").exists(),
         "toc": TOC_FILE if (folder / TOC_FILE).exists() else None,  # własny spis lekcji (np. ułożony z Claude)
@@ -172,7 +232,11 @@ def rebuild(store: Store | None = None) -> None:
                     continue
                 cd = class_data(store, data, s["id"], k)
                 kinds.append({"kind": k, "lessons": len(cd["lessons"]),
+                              "course_total": (cd["course"] or {}).get("total", 0),
+                              "course_ready": (cd["course"] or {}).get("ready", 0),
                               "recordings": sum(len(v["recordings"]) for _, v in cd["days"])})
+                if cd["course"] is not None:
+                    _write_text(folder / COURSE_JS, _course_js(cd["course"]))
                 for les in cd["lessons"]:
                     recent.append({**les, "href": f"{SUBJECTS_DIR}/{s['id']}/{k}/lessons/{les['file']}",
                                    "subject": s["name"], "subject_id": s["id"], "kind": k})
@@ -197,8 +261,11 @@ def rebuild(store: Store | None = None) -> None:
 
 
 def _write(path: Path, template: str, **ctx) -> None:
+    _write_text(path, env.get_template(template).render(**ctx))
+
+
+def _write_text(path: Path, txt: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    txt = env.get_template(template).render(**ctx)
     if path.exists() and path.read_text(encoding="utf-8", errors="replace") == txt:
         return
     path.write_text(txt, encoding="utf-8")
@@ -221,6 +288,8 @@ class LessonWatcher:
         for p in base.glob("*/*/lessons/*.html"):
             items.append((str(p), p.stat().st_mtime))
         for p in base.glob("*/*/reference/*.html"):
+            items.append((str(p), p.stat().st_mtime))
+        for p in base.glob(f"*/*/{COURSE_FILE}"):
             items.append((str(p), p.stat().st_mtime))
         for p in base.glob(f"*/*/{materials.MATERIALS_DIR}/**/*"):  # materiały wrzucone w Eksploratorze
             if materials.TEXT_DIR not in p.parts:

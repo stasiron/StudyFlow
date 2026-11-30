@@ -371,12 +371,17 @@ function classCols(s, kind, d) {
     h("div", { class: "ic" + (ref ? " ref" : "") }, icon(ref ? "layers" : "sparkles")),
     h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, l.title), ref ? null : h("div", { class: "small muted" }, "z zajęć " + shortDate(l.date))),
     icon("chev", "faint"));
+  const course = d.course && d.course.lessons.length ? d.course : null;
+  const inCourse = new Set(course ? course.lessons.map((l) => l.path).filter(Boolean) : []);
+  const other = lessons.filter((l) => !inCourse.has(l.path));
   return [
     h("div", {}, materialsSection(s, kind, d), sec("Zajęcia"), h("div", { class: "card flush" }, days)),
     h("div", {},
       subjectPlanCard(s, kind),
-      sec("Lekcje", d.lessons.length ? String(d.lessons.length) : null),
-      h("div", { class: "card flush" }, lessons.length ? lessons.map((l) => lessonRow(l, false)) : emptyBox("sparkles", "Lekcje pojawią się tutaj, gdy klikniesz „Zrób lekcje”.")),
+      d.course && d.course.error ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, "Plan kursu (kurs.json) jest uszkodzony: " + d.course.error)) : null,
+      course ? [sec("Kurs", `${course.ready} z ${course.total}`), courseCard(s, kind, course)] : null,
+      course && !other.length ? null : sec(course ? "Inne lekcje" : "Lekcje", other.length ? String(other.length) : null),
+      course && !other.length ? null : h("div", { class: "card flush" }, other.length ? other.map((l) => lessonRow(l, false)) : emptyBox("sparkles", "Kliknij „Zrób lekcje”: Claude ułoży plan kursu i przygotuje pierwszą lekcję.")),
       d.refs.length ? [sec("Ściągi i słowniczek"), h("div", { class: "card flush" }, d.refs.map((l) => lessonRow(l, true)))] : null,
       sec("Terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); planDialog({ type: "kolokwium", subject: s.id }); } }, "+ Dodaj")),
       eventsCard(evs, "Brak terminów."),
@@ -757,9 +762,49 @@ function formsEditor(forms) {
     value: () => [...list.querySelectorAll(".fe-row")].map((r) => ({ id: r.dataset.id, name: r.querySelector("input").value.trim() })).filter((x) => x.id === DEFAULT_FORM || x.name),
   };
 }
+const COURSE_STATE = { done: ["ok", "przerobiona"], now: ["acc", "teraz"], ready: ["", "gotowa"] };
+function courseCard(s, kind, course) {
+  let part = null;
+  const rows = [];
+  for (const l of course.lessons) {
+    if (l.part && l.part !== part) rows.push(h("div", { class: "course-part" }, l.part));
+    part = l.part;
+    const st = COURSE_STATE[l.state];
+    const text = h("div", { class: "grow" },
+      h("div", { style: "font-weight:560" }, `${l.n}. ${l.title}`),
+      l.goal || l.time ? h("div", { class: "small muted" }, [l.goal, l.time].filter(Boolean).join(" · ")) : null);
+    if (l.path) {
+      rows.push(h("div", { class: "lesson", onclick: () => go(readerHref(l.path)) },
+        h("div", { class: "ic" }, icon(l.state === "done" ? "check" : "sparkles")), text,
+        st ? h("span", { class: "pill " + st[0] }, st[1]) : null, icon("chev", "faint")));
+    } else {
+      const isNext = l.n === course.next;
+      rows.push(h("div", { class: "lesson soon" + (isNext ? " next" : "") },
+        h("div", { class: "ic" }, icon("clock")), text,
+        isNext ? btn(`Zrób lekcję ${l.n}`, (e) => { e.stopPropagation(); nextLessonDialog(s.id, kind, course, l); }, "primary sm", "sparkles")
+          : h("span", { class: "pill" }, "wkrótce")));
+    }
+  }
+  return h("div", { class: "card flush" }, rows);
+}
+function nextLessonDialog(sid, kind, course, l) {
+  const prev = course.lessons[course.lessons.indexOf(l) - 1];
+  const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
+    await api("/api/claude/lesson", "POST", { subject: sid, kind, next: l.n, feedback: f.feedback.value, extra: f.extra.value });
+    closeModal(); toast(`Claude przygotowuje lekcję ${l.n} — postęp widać po lewej.`, 6000); refresh(); } },
+    prev ? field(`Jak poszła lekcja ${prev.n} („${prev.title}”)?`,
+      h("textarea", { name: "feedback", rows: 4, placeholder: "np. quiz 4/5, pomyliłem znaki przy hamowaniu; podpunkt c) dopiero z podpowiedzią; wektory już rozumiem" }),
+      "", "Claude zapisze to w postępach i dopasuje do tego nową lekcję.") : h("input", { type: "hidden", name: "feedback", value: "" }),
+    field("Dodatkowe życzenia (opcjonalnie)", h("textarea", { name: "extra", rows: 2, placeholder: "np. więcej zadań obliczeniowych, krócej" })),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, icon("sparkles"), `Zrób lekcję ${l.n}`)));
+  modal(h("h2", {}, `Lekcja ${l.n} · ${l.title}`),
+    h("p", { class: "lead" }, (l.goal ? l.goal + " " : "") + "Claude przygotuje tylko tę jedną lekcję. Korzysta z limitu Twojej subskrypcji Claude."), f);
+}
 function lessonDialog(sid, kind) {
   const recs = S.data.recordings.filter((r) => r.subject === sid && r.kind === kind && r.transcript).sort((a, b) => (b.start || "").localeCompare(a.start || ""));
-  const mats = ((classCache[sid + "/" + kind] || {}).data || {}).materials || [];
+  const cached = (classCache[sid + "/" + kind] || {}).data || {};
+  const mats = cached.materials || [];
+  const hasCourse = !!(cached.course && cached.course.lessons && cached.course.lessons.length);
   if (!recs.length && !mats.length) { toast("Najpierw dodaj nagranie z transkrypcją albo materiały (PDF, slajdy, zdjęcia).", 6000); return; }
   const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
     const transcripts = [...f.querySelectorAll("input[name=t]:checked")].map((x) => x.value);
@@ -773,9 +818,11 @@ function lessonDialog(sid, kind) {
       `Claude przejrzy też ${plural(mats.length, "materiał", "materiały", "materiałów")} z tych zajęć i wykorzysta pasujące`,
       recs.length ? " (możesz też odznaczyć wszystkie nagrania i zrobić lekcje tylko z materiałów)." : ".")) : null,
     field("Dodatkowe życzenia (opcjonalnie)", h("textarea", { name: "extra", placeholder: "np. skup się na zadaniach obliczeniowych; za tydzień kolokwium z tego działu" })),
-    acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, icon("sparkles"), "Zrób lekcje")));
-  modal(h("h2", {}, `Lekcje · ${subjName(sid)}${kind !== DEFAULT_FORM ? ", " + kindName(sid, kind).toLowerCase() : ""}`),
-    h("p", { class: "lead" }, "Claude przeczyta zaznaczone transkrypcje i materiały, a potem przygotuje lekcje, ściągę i słowniczek. Korzysta z limitu Twojej subskrypcji Claude."), f);
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, icon("sparkles"), hasCourse ? "Dopisz do planu" : "Ułóż kurs")));
+  modal(h("h2", {}, `${hasCourse ? "Nowe zajęcia w kursie" : "Kurs"} · ${subjName(sid)}${kind !== DEFAULT_FORM ? ", " + kindName(sid, kind).toLowerCase() : ""}`),
+    h("p", { class: "lead" }, hasCourse
+      ? "Claude dopisze do planu kursu lekcje z zaznaczonych zajęć. Same lekcje robisz potem po kolei przyciskiem „Zrób lekcję N” — z feedbackiem z poprzedniej. Korzysta z limitu Twojej subskrypcji Claude."
+      : "Claude przeczyta zaznaczone transkrypcje i materiały, ułoży plan kursu (zwykle 8–12 lekcji) i przygotuje tylko lekcję 1. Każdą następną zamawiasz osobno, gdy przerobisz poprzednią. Korzysta z limitu Twojej subskrypcji Claude."), f);
 }
 // ---------------------------------------------------------------- telefon: Remote Control i Tailnet
 const AUTOSTART = { "": "nic — uruchamiam ręcznie", chat: "rozmowę z Claude (z Remote Control)", server: "Remote Control — nowe rozmowy z telefonu" };

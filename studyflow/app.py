@@ -704,6 +704,16 @@ def claude_lesson(item: dict = Body(...)):
     sid, kind = item.get("subject", ""), item.get("kind", "")
     if not store.has_form(sid, kind):
         raise HTTPException(400)
+    next_n = str(item.get("next") or "").strip() or None
+    if next_n:  # kolejna lekcja z planu kursu, po feedbacku z poprzedniej
+        course = site.load_course(store.class_dir(sid, kind))
+        if not course or not any(x["n"] == next_n and not x["file"] for x in course["lessons"]):
+            raise HTTPException(400, "Tej lekcji nie ma w planie kursu albo już jest gotowa")
+        try:
+            job = claude_tools.lesson_job(sid, kind, [], item.get("extra", ""), next_n, item.get("feedback", ""))
+        except RuntimeError as e:
+            raise HTTPException(400, str(e)) from None
+        return job.to_dict()
     transcripts = item.get("transcripts") or []
     only_materials = bool(item.get("materials_only"))
     if not transcripts and not only_materials:
@@ -799,6 +809,16 @@ def materials_delete(sid: str, kind: str, item: dict = Body(...)):
     return {"ok": True}
 
 
+def _course_api(course: dict | None, base: str) -> dict | None:
+    if course is None:
+        return None
+    lessons = [{k: x[k] for k in ("n", "title", "goal", "part", "time", "state")}
+               | {"path": f"{base}/lessons/{x['file']}" if x["file"] else None} for x in course["lessons"]]
+    return {"title": course.get("title", ""), "subtitle": course.get("subtitle", ""), "error": course.get("error"),
+            "lessons": lessons, "next": course["next"]["n"] if course.get("next") else None,
+            "total": course["total"], "ready": course["ready"]}
+
+
 @app.get("/api/class/{sid}/{kind}")
 def class_info(sid: str, kind: str):
     """Lekcje, materiały i zajęcia wg dat dla widoku przedmiotu w aplikacji."""
@@ -827,6 +847,7 @@ def class_info(sid: str, kind: str):
         "refs": [page(p, "reference") for p in info["refs"]],
         "days": days,
         "has_mission": info["has_mission"],
+        "course": _course_api(info["course"], base),
         "toc": f"{base}/{info['toc']}" if info["toc"] else None,
         "materials": materials.list_materials(store, sid, kind),
         "page":f"{base}/index.html" if (store.class_dir(sid, kind) / "index.html").exists() else None,

@@ -2,49 +2,31 @@
 {% block title %}{{ subject.name }}{% endblock %}
 {% block body %}
 <div class="crumbs"><a href="{{ root }}index.html">Nauka</a> › {{ subject.name }}</div>
-<h1><span class="dot" style="display:inline-block;width:14px;height:14px;border-radius:50%;background:{{ subject.color or '#4f6bed' }};margin-right:10px;vertical-align:3px"></span>{{ subject.name }}</h1>
+<header class="page-head">
+  <div class="kicker"><span class="dot" style="background: {{ subject.color or '#a3341f' }}"></span>Przedmiot</div>
+  <h1>{{ subject.name }}</h1>
+  {% if plan %}<div class="meta">{% for p in plan %}{{ weekdays[p.weekday] }} {{ p.start }}–{{ p.end }} · {{ form_name(subject.id, p.kind) }}{% if p | repeat_label %} ({{ p | repeat_label }}){% endif %}{% if p.room %}, {{ p.room }}{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>{% endif %}
+</header>
 
 <h2>Zajęcia</h2>
-<div class="grid">
+{% if kinds %}
+<ol class="toc">
 {% for k in kinds %}
-  <a class="card" href="{{ k.kind }}/index.html" style="display:block">
-    <h3>{{ form_name(subject.id, k.kind) }}</h3>
-    <div class="muted">{{ k.lessons }} lekcji · {{ k.recordings }} nagrań</div>
-  </a>
-{% else %}
-  <div class="card"><p class="empty">Brak zajęć — dodaj je w planie zajęć.</p></div>
+  <li><span class="num">{{ loop.index }}</span>
+    <span class="grow"><a href="{{ k.kind }}/index.html">{{ form_name(subject.id, k.kind) }}</a>
+    <span class="note">{% if k.course_total %}kurs: {{ k.course_ready }} z {{ k.course_total }} lekcji gotowe{% else %}{{ k.lessons|lekcje }}{% endif %} · {{ k.recordings }} nagrań</span></span></li>
 {% endfor %}
-</div>
+</ol>
+{% else %}<p class="empty">Brak zajęć — dodaj je w planie zajęć.</p>{% endif %}
 
-<div class="two">
-<section>
-  <h2>Terminy i kolokwia</h2>
-  <div class="card">
-  {% if events %}
-    <ul class="list">
-    {% for e in events %}
-      <li><span class="when">{{ e.date[8:10] }}.{{ e.date[5:7] }}.{{ e.date[:4] }}{% if e.time %} {{ e.time }}{% endif %}</span>
-        <span><span class="chip warn">{{ EVENT_KINDS.get(e.kind, e.kind) }}</span> {{ e.title }}
-        {% if e.date < today %}<span class="pill">minęło</span>{% endif %}
-        {% if e.notes %}<div class="muted" style="font-size:14px">{{ e.notes }}</div>{% endif %}</span></li>
-    {% endfor %}
-    </ul>
-  {% else %}<p class="empty">Brak terminów.</p>{% endif %}
-  </div>
-</section>
-<section>
-  <h2>Plan</h2>
-  <div class="card">
-  {% if plan %}
-    <ul class="list">
-    {% for p in plan %}
-      <li><span class="when">{{ weekdays[p.weekday][:3] }} {{ p.start }}</span> {{ form_name(subject.id, p.kind) }}
-        {% if p | repeat_label %}<span class="pill">{{ p | repeat_label }}</span>{% endif %}
-        {% if p.room %}<span class="pill">{{ p.room }}</span>{% endif %}</li>
-    {% endfor %}
-    </ul>
-  {% else %}<p class="empty">Brak.</p>{% endif %}
-  </div>
-</section>
-</div>
+<h2>Terminy i kolokwia</h2>
+{% if events %}
+<ol class="toc">
+{% for e in events %}
+  <li><span class="num">{{ e.date[8:10] }}.{{ e.date[5:7] }}{% if e.time %} {{ e.time }}{% endif %}</span>
+    <span class="grow"><span class="badge {{ 'opt' if e.date < today else 'warn' }}">{{ EVENT_KINDS.get(e.kind, e.kind) }}{% if e.date < today %} · minęło{% endif %}</span> {{ e.title }}
+    {% if e.notes %}<span class="note">{{ e.notes }}</span>{% endif %}</span></li>
+{% endfor %}
+</ol>
+{% else %}<p class="empty">Brak terminów.</p>{% endif %}
 {% endblock %}

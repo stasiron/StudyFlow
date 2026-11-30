@@ -122,7 +122,7 @@ Nauka/
   _wrzuc_nagrania/               wrzuć tu plik → import
   przedmioty/fizyka/wyklad/
     nagrania/  transkrypcje/  materialy/  lessons/  reference/  learning-records/  assets/
-    CLAUDE.md  MISSION.md  NOTES.md  index.html
+    MISSION.md  NOTES.md  index.html
 ```
 
 ## Gdy aplikacja się nie uruchamia
@@ -150,4 +150,4 @@ uv run python -m studyflow --no-browser
 - `importer.py` — import i obserwowanie folderów, `jobs.py` — kolejka zadań
 - `engine.py` + `engine_worker.py` — WhisperX w osobnym środowisku (`%LOCALAPPDATA%\StudyFlow\engine`)
 - `claude_tools.py` — `claude -p` (lekcje w tle), `claude --remote-control`, `claude remote-control`
-- `site.py` + `templates/site/` — strona nauki; `resources/skill/studyflow-teach/` — skill lekcji
+- `site.py` + `templates/site/` — strona nauki; `resources/skill/studyflow-teach/` — instrukcje lekcji dla zadania w tle (nie są instalowane jako skill: rozmowa z Claude w folderze nauki działa jak w każdym innym folderze, z Twoimi skillami)

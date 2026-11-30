@@ -105,16 +105,34 @@ def test_lesson_prompt_lists_materials(env):
     assert "slajdy.pptx" in prompt and ".tekst" in prompt
 
 
-def test_ensure_root_overwrites_existing_skill(env):
-    """Regresja: drugi start (lub dwa naraz) nie może się wywrócić na istniejącym folderze skilla."""
+def test_workspace_leaves_no_claude_context(env):
+    """Folder nauki ma być zwykłym folderem dla Claude: bez CLAUDE.md i bez skilla StudyFlow.
+    Pliki z dawnych wersji są sprzątane, ale ręcznie zmienione zostają."""
     from studyflow import workspace
+    skill = env.root / ".claude" / "skills" / workspace.SKILL_NAME
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("stara wersja", encoding="utf-8")
+    (env.root / "CLAUDE.md").write_text("# Folder nauki StudyFlow\n\nTen folder jest zarządzany…", encoding="utf-8")
+    cls = workspace.ensure_class(env, "fiz", "ogolny")
+    (cls / "CLAUDE.md").write_text("# Fizyka — ogólny\n\nTo jest przestrzeń nauki StudyFlow dla…", encoding="utf-8")
+    own = env.root / ".claude" / "skills" / "moj-skill"
+    own.mkdir(parents=True)
     workspace.ensure_root(env)
-    dst = env.root / ".claude" / "skills" / workspace.SKILL_NAME
-    (dst / "stary-plik.md").write_text("x", encoding="utf-8")
-    (dst / "SKILL.md").write_text("stara wersja", encoding="utf-8")
+    assert not (env.root / "CLAUDE.md").exists()
+    assert not (cls / "CLAUDE.md").exists()
+    assert not skill.exists() and own.exists()  # skill użytkownika nietknięty
+    (env.root / "CLAUDE.md").write_text("moje notatki", encoding="utf-8")
     workspace.ensure_root(env)
-    assert not (dst / "stary-plik.md").exists()
-    assert "materialy" in (dst / "SKILL.md").read_text(encoding="utf-8")
+    assert (env.root / "CLAUDE.md").read_text(encoding="utf-8") == "moje notatki"
+
+
+def test_lesson_job_prompt_has_settings_and_instructions(env):
+    from studyflow import claude_tools, workspace
+    workspace.ensure_class(env, "fiz", "ogolny")
+    prompt = claude_tools.lesson_prompt("fiz", "ogolny", [], "")
+    assert "Język" in prompt or "język" in prompt
+    assert "Słowniczek" in prompt and "/studyflow-teach" not in prompt
+    assert "materialy" in workspace.skill_text() and not workspace.skill_text().startswith("---")
 
 
 def test_project_lock_is_exclusive(tmp_path, monkeypatch):
