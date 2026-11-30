@@ -324,20 +324,38 @@ def install(desktop: bool = True) -> list[str]:
 
 
 def ensure_registered() -> None:
-    """Przy każdym starcie: dorób brakujący skrót w menu Start / wpis w Aplikacjach (np. po aktualizacji
-    albo gdy ktoś uruchamia StudyFlow.bat bez Zainstaluj.bat). Skrótu na pulpicie nie tworzy na nowo."""
+    """Przy każdym starcie: dorób brakujący albo zepsuty skrót w menu Start i wpis w Aplikacjach (np. po
+    aktualizacji). Skrótu na pulpicie nie tworzy na nowo. Gdy menu Start wskazuje inną, działającą kopię
+    StudyFlow (np. zainstalowaną z GitHuba obok wersji deweloperskiej), zostawiamy ją — `--install` przestawia."""
     lnk = start_menu_shortcut()
     try:
-        ok = lnk.exists() and read_shortcut(lnk)["app_id"] == APP_ID and _is_ours(read_shortcut(lnk))
+        info = read_shortcut(lnk) if lnk.exists() else None
     except OSError:
-        ok = False
-    if not ok:
+        info = None
+    if not info or info["app_id"] != APP_ID or not Path(info["target"]).exists():
         write_shortcut(lnk)
         log.info("Utworzono skrót w menu Start: %s", lnk)
     upgrade_shortcuts(desktop_dir())
     reg = read_uninstall()
-    if not reg or reg.get("DisplayVersion") != __version__ or reg.get("UninstallString") != uninstall_command():
+    other = reg and reg.get("InstallLocation") not in ("", str(APP_DIR)) and Path(reg["InstallLocation"]).exists()
+    if not other and (not reg or reg.get("DisplayVersion") != __version__ or reg.get("UninstallString") != uninstall_command()):
         register_uninstall()
+
+
+def is_installed_copy() -> bool:
+    """Czy to kopia z instalatora (%LOCALAPPDATA%\\Programs) — jej folder usuwamy przy odinstalowaniu."""
+    programs = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "Programs"
+    try:
+        return APP_DIR.resolve().is_relative_to(programs.resolve())
+    except OSError:
+        return False
+
+
+def remove_folder_after_exit(folder: Path) -> None:
+    """Usuwa folder programu kilka sekund po zamknięciu StudyFlow (działający Python blokuje swoje pliki)."""
+    import subprocess  # noqa: PLC0415
+    subprocess.Popen(f'cmd /c ping -n 5 127.0.0.1 >nul & rmdir /s /q "{folder}"', cwd=os.environ.get("TEMP") or None,
+                     creationflags=0x08000000 | 0x00000008, close_fds=True)  # CREATE_NO_WINDOW | DETACHED_PROCESS
 
 
 def uninstall() -> list[str]:

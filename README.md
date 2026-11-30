@@ -19,10 +19,18 @@ ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włącz
 
 ## Instalacja (Windows)
 
-1. Pobierz i rozpakuj StudyFlow (albo `git clone`).
-2. Kliknij dwukrotnie **`Zainstaluj.bat`**. Zainstaluje się `uv`, Python i aplikacja (bez uprawnień administratora),
-   a StudyFlow pojawi się w **menu Start**, na pulpicie i w **Ustawienia → Aplikacje** (stamtąd też go odinstalujesz —
-   usuwa skróty i wpis, Twoje dane zostają).
+1. Pobierz **`StudyFlow-Instalator.cmd`** z [najnowszego wydania](https://github.com/stasiron/StudyFlow/releases/latest)
+   i uruchom go dwuklikiem. Jeśli Windows pokaże „System Windows ochronił ten komputer”, kliknij
+   *Więcej informacji → Uruchom mimo to* (instalator nie jest podpisany cyfrowo). Albo wklej w PowerShell:
+   ```powershell
+   irm https://raw.githubusercontent.com/stasiron/StudyFlow/main/instaluj.ps1 | iex
+   ```
+2. Instalator pobierze aplikację do `%LOCALAPPDATA%\Programs\StudyFlow`, zainstaluje `uv` i Pythona
+   (bez uprawnień administratora) i uruchomi StudyFlow. Aplikacja pojawi się w **menu Start**, na pulpicie i w
+   **Ustawienia → Aplikacje** (stamtąd ją odinstalujesz — usuwa skróty, wpis i folder programu; Twoje dane zostają).
+
+   *Bez instalatora:* pobierz ZIP z GitHuba (albo `git clone`), rozpakuj i kliknij dwukrotnie **`Zainstaluj.bat`** —
+   aplikacja działa wtedy z tego folderu.
 3. Uruchom StudyFlow z menu Start albo skrótem z pulpitu — najpierw wybierasz projekt, potem otwiera się jego okno. Wszystko działa lokalnie na Twoim komputerze (nic nie jest wystawiane do internetu). Gdyby okno nie działało, `StudyFlow.bat --browser` otworzy ten sam panel w przeglądarce; log jest w `%LOCALAPPDATA%\StudyFlow\studyflow.log`.
 4. **Ustawienia → Rozpoznawanie mowy**: zainstaluj silnik (karta NVIDIA = szybko, sam procesor = wolniej)
    i pobierz model. Aplikacja przychodzi bez modelu — pobierasz tylko to, czego chcesz używać:
@@ -135,7 +143,8 @@ aplikacji i poza folderem projektu**, więc aktualizacja ani reinstalacja StudyF
 W kopii są plan, transkrypcje, lekcje i ustawienia; nagrania audio tylko po włączeniu tej opcji (dużo miejsca).
 Przywracanie: Ustawienia → Kopie zapasowe → *Przywróć* (najpierw zawsze robi kopię obecnego stanu).
 
-**Aktualizacja**: podmień folder aplikacji na nowy (albo git pull) i uruchom Zainstaluj.bat.
+**Aktualizacja**: uruchom ponownie `StudyFlow-Instalator.cmd` (albo polecenie `irm … | iex`) — pobierze najnowsze
+wydanie i podmieni pliki programu. Przy instalacji z ZIP-a/`git clone`: podmień folder (albo `git pull`) i uruchom Zainstaluj.bat.
 Twoje dane są w folderach projektów, a ustawienia w %APPDATA%\StudyFlow — aktualizacja ich nie dotyka.
 
 ## Język
@@ -148,6 +157,7 @@ Przykład: studia po angielsku, nauka po polsku z polskimi terminami — albo ws
 
 | co | gdzie |
 |---|---|
+| Program (z instalatora) | `%LOCALAPPDATA%\Programs\StudyFlow` |
 | Twoje dane (plan, nagrania, transkrypcje, lekcje) | folder projektu, domyślnie `Dokumenty\Nauka` |
 | Kopie zapasowe | `%APPDATA%\StudyFlow\kopie` |
 | Silnik transkrypcji i modele | `%LOCALAPPDATA%\StudyFlow` |
@@ -192,4 +202,6 @@ uv run python -m studyflow --no-browser
 - `importer.py` — import i obserwowanie folderów, `jobs.py` — kolejka zadań
 - `engine.py` + `engine_worker.py` — WhisperX w osobnym środowisku (`%LOCALAPPDATA%\StudyFlow\engine`)
 - `claude_tools.py` — `claude -p` (lekcje w tle), `claude --remote-control`, `claude remote-control`
+- `instaluj.ps1` + `StudyFlow-Instalator.cmd` — instalator z GitHuba (najnowsze wydanie → `%LOCALAPPDATA%\Programs\StudyFlow` → `install.ps1`);
+  wydanie: tag `vX.Y.Z` + GitHub Release z dołączonym `StudyFlow-Instalator.cmd`
 - `site.py` + `templates/site/` — strona nauki; `docs/MODELE_WHISPER.md` — poradnik modeli mowy; `resources/skill/studyflow-teach/` — instrukcje lekcji dla zadania w tle (nie są instalowane jako skill: rozmowa z Claude w folderze nauki działa jak w każdym innym folderze, z Twoimi skillami)

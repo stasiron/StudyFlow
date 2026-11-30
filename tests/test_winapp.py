@@ -57,3 +57,20 @@ def test_old_desktop_shortcuts_get_app_id(fake_shell):
     winapp.ensure_registered()
     info = winapp.read_shortcut(old)
     assert info["app_id"] == winapp.APP_ID and info["args"] == "-m studyflow --project fiz"
+
+
+def test_ensure_registered_keeps_other_working_copy(fake_shell, monkeypatch, tmp_path):
+    """Menu Start wskazuje inną działającą kopię (np. z instalatora) — start wersji deweloperskiej jej nie przestawia."""
+    start, _ = fake_shell
+    other = tmp_path / "Programs" / "pythonw.exe"
+    other.parent.mkdir()
+    other.write_bytes(b"")
+    real = winapp.gui_python
+    monkeypatch.setattr(winapp, "gui_python", lambda: other)
+    winapp.write_shortcut(start / "StudyFlow.lnk")
+    monkeypatch.setattr(winapp, "gui_python", real)
+    winapp.ensure_registered()
+    assert winapp.read_shortcut(start / "StudyFlow.lnk")["target"] == str(other)
+    other.unlink()                                   # tamta kopia zniknęła → skrót wraca do tej
+    winapp.ensure_registered()
+    assert winapp._is_ours(winapp.read_shortcut(start / "StudyFlow.lnk"))

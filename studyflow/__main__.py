@@ -471,19 +471,26 @@ def run_install(desktop: bool = True) -> None:
 def run_uninstall() -> None:
     if sys.platform != "win32":
         return
+    if any(running_port(p["id"]) for p in load_config().projects):
+        _message_box("StudyFlow jest włączony. Zamknij wszystkie jego okna i spróbuj ponownie.")
+        return
+    installed = winapp.is_installed_copy()  # kopia z instalatora: usuwamy też jej folder
+    folder = f"\n\nUsunę też folder programu:\n{APP_DIR}" if installed else ""
     if not _message_box("Odinstalować StudyFlow?\n\nUsunę skróty (menu Start, pulpit, skróty projektów) i wpis "
-                        "w Ustawienia → Aplikacje.\n\nTwoje projekty, nagrania, lekcje i ustawienia ZOSTAJĄ "
-                        "na dysku.", ask=True):
+                        f"w Ustawienia → Aplikacje.{folder}\n\nTwoje projekty, nagrania, lekcje i ustawienia "
+                        "ZOSTAJĄ na dysku.", ask=True):
         return
     try:
         removed = winapp.uninstall()
     except OSError as e:
         _message_box(f"Nie udało się odinstalować StudyFlow:\n{e}")
         return
+    left = "" if installed else f"Folder programu możesz teraz usunąć ręcznie:\n{APP_DIR}\n\n"
     _message_box(f"StudyFlow odinstalowany (usunięte skróty: {len(removed)}).\n\n"
                  "Jeśli StudyFlow jest przypięty do paska zadań, odepnij go prawym przyciskiem.\n"
-                 f"Folder programu możesz teraz usunąć ręcznie:\n{APP_DIR}\n\n"
-                 f"Twoje dane zostały, ustawienia są w:\n{CONFIG_DIR}")
+                 f"{left}Twoje dane zostały, ustawienia są w:\n{CONFIG_DIR}")
+    if installed:
+        winapp.remove_folder_after_exit(APP_DIR)
 
 
 # ---------------------------------------------------------------- start
