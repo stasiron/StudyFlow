@@ -108,6 +108,33 @@ function toast(msg, ms = 4000) {
 }
 const subj = (id) => S.data.subjects.find((s) => s.id === id);
 const subjName = (id) => (subj(id) || { name: id || "?" }).name;
+// semestry: przedmioty w archiwum zostają w danych (lekcje i pliki), ale nie ma ich w listach
+const activeSubjects = () => S.data.subjects.filter((s) => !s.archived);
+const inCurSem = (e) => !e.semester || e.semester === (S.data.semester.code || "");
+const curSchedule = () => S.data.schedule.filter(inCurSem);
+const SEM_KINDS = { Z: "zimowy", L: "letni" };
+const REPEATING = ["weekly", "odd", "even", "every_n", "monthly"];
+const semOrder = (code) => { const m = /^([ZL])(\d+)$/.exec(code || ""); return m ? Number(m[2]) * 2 + (m[1] === "L" ? 1 : 0) : -1; };
+function semLabel(code) {
+  const s = (S.data.semesters || []).find((x) => x.code === code) || (S.data.semester.code === code ? S.data.semester : null);
+  return s && s.name ? (s.name.startsWith(code) ? s.name : `${code} · ${s.name}`) : code;
+}
+function semName(code, start) {
+  const m = /^([ZL])(\d+)$/.exec(code || ""); if (!m) return "";
+  let y = start ? Number(start.slice(0, 4)) : new Date().getFullYear();
+  if (m[1] === "L" || (start && Number(start.slice(5, 7)) < 3)) y -= 1;
+  return `${code} · semestr ${SEM_KINDS[m[1]]} ${y}/${String(y + 1).slice(-2)}`;
+}
+function semCodeFields(code, prefix = "sem") {
+  const m = /^([ZL])(\d+)$/.exec(code || "");
+  return h("div", { class: "row", style: "gap:8px" },
+    sel(prefix + "_kind", { "": "—", Z: "zimowy (Z)", L: "letni (L)" }, m ? m[1] : ""),
+    h("input", { type: "number", name: prefix + "_num", min: 1, max: 9, value: m ? m[2] : 1, style: "width:70px", title: "Rok studiów" }));
+}
+const semCodeOf = (d, prefix = "sem") => (d[prefix + "_kind"] ? d[prefix + "_kind"] + Math.max(1, Number(d[prefix + "_num"]) || 1) : "");
+async function restoreSubject(s) {
+  await api(`/api/subjects/${s.id}/archive`, "POST", { archived: false }); toast(`„${s.name}” znów jest wśród przedmiotów`); refresh();
+}
 const subjColor = (id) => (subj(id) || {}).color || "#8a8f99";
 const pad = (n) => String(n).padStart(2, "0");
 const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -138,7 +165,7 @@ function formData(form) {
 }
 function subjectOptions(withEmpty) {
   const o = withEmpty ? { "": "— wybierz przedmiot —" } : {};
-  for (const s of S.data.subjects) o[s.id] = s.name;
+  for (const s of activeSubjects()) o[s.id] = s.name;
   return o;
 }
 function langSummary(s) {
@@ -186,15 +213,15 @@ function viewToday() {
   const hr = new Date().getHours();
   const greet = hr < 5 ? "Dobranoc" : hr < 18 ? "Dzień dobry" : "Dobry wieczór";
   const page = h("div", { class: "page" }, head(greet, cap(longDate(S.today)), [btn("Dodaj nagrania", () => go("#nagrania"), "", "inbox")]));
-  if (!S.data.subjects.length) page.append(welcome());
+  if (!activeSubjects().length) page.append(welcome());
   const hol = (S.holidays || []).find((x) => x.date === S.today);
   if (hol) page.append(h("div", { class: "note warn", style: "margin-bottom:24px" }, icon("calendar"), h("div", {}, h("b", {}, `Dziś święto: ${hol.name}. `), "Zajęć z planu dziś nie ma.")));
 
   const left = h("div", {});
   const classes = S.today_classes;
   left.append(sec("Dzisiejsze zajęcia", classes.length ? plural(classes.length, "zajęcia", "zajęcia", "zajęć") : null),
-    h("div", { class: "card flush" }, classes.length ? classes.map(classRow) : emptyBox("calendar", S.data.schedule.length ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
-      S.data.schedule.length ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft"))));
+    h("div", { class: "card flush" }, classes.length ? classes.map(classRow) : emptyBox("calendar", curSchedule().length ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
+      curSchedule().length ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft"))));
   const todos = todoItems();
   left.append(sec("Do zrobienia"), h("div", { class: "card flush" }, todos.length ? todos : emptyBox("check", "Wszystko na bieżąco.")));
 
@@ -253,7 +280,7 @@ function todoItems() {
       btn("Zrób lekcje", () => lessonDialog(sid, kind), "soft sm")));
   }
   if (ENGINE && !ENGINE.installed) out.push(item("cpu", "", "Zainstaluj rozpoznawanie mowy", "Bez tego nagrania nie zamienią się w tekst.", btn("Ustawienia", () => go("#ustawienia"), "sm")));
-  if (S.data.subjects.length && !S.data.schedule.length) out.push(item("calendar", "", "Ułóż plan zajęć", "Dzięki niemu nagrania przypiszą się same.", btn("Plan zajęć", () => go("#plan"), "sm")));
+  if (activeSubjects().length && !curSchedule().length) out.push(item("calendar", "", "Ułóż plan zajęć", "Dzięki niemu nagrania przypiszą się same.", btn("Plan zajęć", () => go("#plan"), "sm")));
   return out;
 }
 function receiveCard() {
@@ -292,15 +319,27 @@ function viewSubjects() {
   const page = h("div", { class: "page" }, head("Przedmioty", "Lekcje, transkrypcje i terminy — wszystko w jednym miejscu.",
     [btn("Nowy przedmiot", () => subjectDialog(null), "primary", "plus")]));
   const grid = h("div", { class: "subjects" });
-  for (const s of S.data.subjects) grid.append(subjectCard(s));
+  for (const s of activeSubjects()) grid.append(subjectCard(s));
   grid.append(h("div", { class: "card subject add", onclick: () => subjectDialog(null) }, h("div", { style: "text-align:center" }, icon("plus"), h("div", {}, "Dodaj przedmiot"))));
   page.append(grid);
+  const arch = S.data.subjects.filter((s) => s.archived);
+  if (arch.length) {
+    const groups = {};
+    for (const s of arch) (groups[s.archived] ||= []).push(s);
+    page.append(h("details", { class: "adv archive" }, h("summary", {}, `Archiwum (${arch.length})`),
+      h("p", { class: "small muted" }, "Przedmioty z poprzednich semestrów. Lekcje, materiały i nagrania są nadal dostępne."),
+      Object.entries(groups).sort(([a], [b]) => semOrder(b) - semOrder(a)).map(([code, list]) => h("div", {},
+        h("div", { class: "small faint", style: "margin:12px 0 6px" }, semLabel(code)),
+        h("div", { class: "card flush" }, list.map((s) => h("div", { class: "arch-row" },
+          h("a", { href: "#przedmiot/" + s.id }, h("span", { class: "dot", style: { background: s.color } }), s.name),
+          btn("Przywróć", () => restoreSubject(s), "ghost sm"))))))));
+  }
   return page;
 }
 function subjectCard(s) {
   const forms = ownForms(s.id);
   const recs = S.data.recordings.filter((r) => r.subject === s.id);
-  const days = [...new Set(S.data.schedule.filter((e) => e.subject === s.id).sort((a, b) => a.weekday - b.weekday).map((e) => WD_SHORT[e.weekday]))];
+  const days = [...new Set(curSchedule().filter((e) => e.subject === s.id).sort((a, b) => a.weekday - b.weekday).map((e) => WD_SHORT[e.weekday]))];
   const next = S.data.events.filter((e) => e.subject === s.id && e.date >= S.today).sort((a, b) => a.date.localeCompare(b.date))[0];
   const fresh = recs.filter((r) => r.status === "done" && !r.lessons_made).length;
   return h("div", { class: "card subject", style: { "--c": s.color }, onclick: () => go("#przedmiot/" + s.id) },
@@ -329,6 +368,9 @@ function viewSubject(r) {
       btn("Na telefon", () => shareDialog(s), "ghost", "phone", { title: "Spis treści przedmiotu w sieci Tailscale" }),
       btn("Folder", () => api("/api/open-folder", "POST", { subject: s.id, kind }), "ghost", "folder"),
       btn("Ustawienia przedmiotu", () => subjectDialog(s), "", "sliders"))));
+  if (s.archived) page.append(h("div", { class: "note", style: "margin-bottom:20px;align-items:center" }, icon("info"),
+    h("div", { style: "flex:1" }, `Przedmiot w archiwum (${semLabel(s.archived)}). Lekcje, materiały i nagrania są dostępne.`),
+    btn("Przywróć", () => restoreSubject(s), "sm")));
 
   const recs = S.data.recordings.filter((x) => x.subject === s.id && x.kind === kind);
   const fresh = recs.filter((x) => x.status === "done" && !x.lessons_made).length;
@@ -541,7 +583,8 @@ async function delRec(r) {
 // ================================================================= PLAN
 function viewPlan() {
   const sem = S.data.semester;
-  const page = h("div", { class: "page" }, head("Plan zajęć", sem.name || (sem.start ? `Semestr od ${shortDate(sem.start)}` : "Tydzień zajęć — kliknij w wolne miejsce, żeby dodać zajęcia."),
+  const semTitle = [sem.code && !(sem.name || "").startsWith(sem.code) ? sem.code : null, sem.name].filter(Boolean).join(" · ");
+  const page = h("div", { class: "page" }, head("Plan zajęć", semTitle || (sem.start ? `Semestr od ${shortDate(sem.start)}` : "Tydzień zajęć — kliknij w wolne miejsce, żeby dodać zajęcia."),
     [weekOffset ? btn("Ten tydzień", () => { weekOffset = 0; render(true); }, "ghost") : null, btn("Dodaj do planu", () => planDialog({}), "primary", "plus")]));
   page.append(h("p", { class: "small muted plan-tip" }, icon("info"), " Kliknij godzinę w tygodniu albo przeciągnij, żeby zaznaczyć dokładny czas — potem wybierz, co to jest."));
   page.append(weekGrid());
@@ -557,8 +600,11 @@ function viewPlan() {
 function semesterCard() {
   const sem = S.data.semester;
   const f = h("form", { class: "form", style: "grid-template-columns:1fr 1fr", onsubmit: async (e) => { e.preventDefault();
-    await api("/api/semester", "POST", { ...formData(f), days_off: S.data.days_off }); toast("Zapisano"); refresh(); } },
-    field("Nazwa", h("input", { name: "name", value: sem.name, placeholder: "np. Semestr zimowy 2026/27" }), "wide"),
+    const d = formData(f);
+    await api("/api/semester", "POST", { code: semCodeOf(d), name: d.name, start: d.start, end: d.end, days_off: S.data.days_off }); toast("Zapisano"); refresh(); } },
+    sem.code ? null : h("div", { class: "note wide", style: "padding:10px 12px" }, icon("info"), h("div", {}, "Wybierz, który to semestr (np. Z1 — zimowy, 1. rok). Dzięki temu na koniec semestru przeniesiesz plan dalej.")),
+    field("Semestr", semCodeFields(sem.code)),
+    field("Nazwa", h("input", { name: "name", value: sem.name, placeholder: "np. Z1 · semestr zimowy 2026/27" })),
     field("Początek", h("input", { type: "date", name: "start", value: sem.start })),
     field("Koniec", h("input", { type: "date", name: "end", value: sem.end })),
     h("div", { class: "wide row between" }, h("span", { class: "small faint" }, "Pierwszy tydzień semestru = nieparzysty."), h("button", { class: "btn sm" }, "Zapisz")));
@@ -608,6 +654,8 @@ function viewSettings() {
   page.append(section("sparkles", "Claude", "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
   page.append(section("phone", "Telefon i Tailnet", "Co ma się samo włączać przy otwarciu tego projektu. Domyślnie nic — samo otwarcie aplikacji nie zużywa tokenów Claude.", remoteCard()));
 
+  page.append(section("calendar", "Semestr", "Na koniec semestru zmienia się plan: część przedmiotów przechodzi dalej, reszta trafia do archiwum.", semesterSettingsCard()));
+
   const df = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault(); const d = formData(df);
     if (d.project_name && S.project && d.project_name !== S.project.name) { await api("/api/config", "POST", { project_name: d.project_name }); toast("Zapisano"); }
     if (d.data_dir === S.data_dir) { refresh(); return; }
@@ -617,10 +665,69 @@ function viewSettings() {
     field("Folder", h("input", { name: "data_dir", value: S.data_dir })),
     h("div", { class: "row" }, h("button", { class: "btn sm" }, "Zapisz"), btn("Otwórz folder", () => api("/api/open-folder", "POST", {}), "ghost sm", "folder"),
       btn("Inne projekty…", () => api("/api/launcher", "POST").then(() => toast("Otwieram listę projektów…")), "ghost sm", "layers")));
-  page.append(section("folder", "Projekt", "Ten projekt to niezależny folder z całą nauką. Inne projekty (np. kolejny semestr) otwierasz w osobnych oknach.", h("div", { class: "card" }, df)));
+  page.append(section("folder", "Projekt", "Ten projekt to niezależny folder z całą nauką (wszystkie semestry). Inne projekty (np. drugi kierunek) otwierasz w osobnych oknach.", h("div", { class: "card" }, df)));
   page.append(section("refresh", "Kopie zapasowe", "Robią się same: raz dziennie i zawsze przed aktualizacją StudyFlow. Leżą poza folderem aplikacji, więc aktualizacja ich nie usunie.", backupsCard()));
   page.append(h("p", { class: "small faint", style: "text-align:center;margin-top:30px" }, `StudyFlow ${S.version} · działa lokalnie na tym komputerze`));
   return page;
+}
+function semesterSettingsCard() {
+  const sem = S.data.semester, hist = S.data.semesters || [];
+  const dates = (x) => (x.start || x.end ? `${x.start ? shortDate(x.start) : "?"} – ${x.end ? shortDate(x.end) : "?"}` : "bez dat");
+  return h("div", { class: "card stack" },
+    h("div", { class: "row between" },
+      h("div", {}, h("div", { style: "font-weight:600" }, sem.code ? semLabel(sem.code) : "Nie wybrano semestru"),
+        h("div", { class: "small muted" }, sem.code ? dates(sem) : "Ustaw go w Plan → Semestr (np. Z1).")),
+      sem.code ? btn("Zakończ semestr…", endSemesterDialog, "", "check") : btn("Ustaw semestr", () => go("#plan"), "sm")),
+    hist.length ? h("details", { class: "adv" }, h("summary", {}, `Poprzednie semestry (${hist.length})`),
+      h("div", { class: "stack", style: "gap:6px;margin-top:8px" }, [...hist].reverse().map((x) => h("div", { class: "small" },
+        h("b", {}, semLabel(x.code)), ` · ${dates(x)} · w archiwum: ${S.data.subjects.filter((s) => s.archived === x.code).length}`)))) : null);
+}
+async function endSemesterDialog() {
+  const old = S.data.semester;
+  let nx; try { nx = await api("/api/semester/next"); } catch { return; }
+  const subs = activeSubjects(), cur = curSchedule();
+  const free = cur.filter((e) => !e.subject && REPEATING.includes(e.repeat));
+  const CHOICES = { plan: "Zostaje w planie", keep: "Zostaje bez planu", archive: "Archiwum" };
+  const name = h("input", { name: "n_name", value: nx.name });
+  const start = h("input", { type: "date", name: "n_start", value: nx.start });
+  let nameTouched = false;
+  name.addEventListener("input", () => (nameTouched = true));
+  const summary = h("p", { class: "small muted", style: "margin:0" });
+  const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
+    const d = formData(f), code = semCodeOf(d, "n");
+    const subjects = Object.fromEntries(subs.map((s) => [s.id, d["c_" + s.id]]));
+    const carry = free.filter((x) => d["e_" + x.id]).map((x) => x.id);
+    let r;
+    try { r = await api("/api/semester/end", "POST", { next: { code, name: d.n_name, start: d.n_start, end: d.n_end }, subjects, carry_entries: carry }); } catch { return; }
+    closeModal(); toast(`Zaczyna się ${r.semester.code}. Do archiwum: ${r.archived}, przeniesione zajęcia: ${r.carried}.`, 6000);
+    await refresh(); go("#plan"); } },
+    h("div", { class: "form", style: "grid-template-columns:1fr 1fr" },
+      field("Następny semestr", semCodeFields(nx.code, "n")), field("Nazwa", name),
+      field("Początek", start), field("Koniec", h("input", { type: "date", name: "n_end", value: nx.end }))),
+    h("div", { class: "field" }, "Co z przedmiotami?"),
+    subs.length ? h("div", { class: "card flush" }, subs.map((s) => {
+      const n = cur.filter((e) => e.subject === s.id).length;
+      return h("div", { class: "arch-row" },
+        h("span", {}, h("span", { class: "dot", style: { background: s.color } }), h("b", {}, s.name),
+          h("span", { class: "small muted" }, n ? " · " + plural(n, "wpis", "wpisy", "wpisów") + " w planie" : " · bez planu")),
+        sel("c_" + s.id, CHOICES, "archive"));
+    })) : h("p", { class: "small muted" }, "Nie masz aktywnych przedmiotów."),
+    free.length ? h("details", { class: "adv" }, h("summary", {}, `Inne wpisy w planie (${free.length})`),
+      h("div", { class: "stack", style: "gap:6px;margin-top:8px" }, free.map((x) => toggle("e_" + x.id, false, `${x.title || "Wpis"} · ${WD_SHORT[x.weekday]} ${x.start}–${x.end}`, "Przenieś do nowego semestru")))) : null,
+    h("p", { class: "small muted", style: "margin:0" }, "„Zostaje w planie” — zajęcia przechodzą do nowego semestru (sprawdź potem godziny). „Bez planu” — przedmiot zostaje na liście, plan ułożysz od nowa. „Archiwum” — znika z list, ale lekcje i pliki zostają. Stary plan zostaje w historii (poprzednie tygodnie)."),
+    summary,
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, "Zakończ semestr")));
+  const update = () => {
+    const d = formData(f), code = semCodeOf(d, "n");
+    if (!nameTouched && code) name.value = semName(code, start.value);
+    const c = { plan: 0, keep: 0, archive: 0 };
+    subs.forEach((s) => c[d["c_" + s.id]]++);
+    summary.textContent = `${old.code} → ${code || "?"}: w planie ${c.plan}, bez planu ${c.keep}, do archiwum ${c.archive}. Przed zmianą zrobię kopię zapasową.`;
+  };
+  f.addEventListener("change", update);
+  f.addEventListener("input", (e) => { if (e.target.name === "n_num") update(); });
+  update();
+  modal(h("h2", {}, `Zakończ semestr ${old.code}`), f);
 }
 let BACKUPS = null;
 const REASONS = { codzienna: "codzienna", reczna: "ręczna", "przed-przywroceniem": "przed przywróceniem", "pierwsza-kopia": "pierwsza kopia" };
@@ -747,6 +854,9 @@ function subjectDialog(s) {
     acts(isNew ? null : btn("Usuń przedmiot", async () => {
       if (!(await ask(`Usunąć „${s.name}”?`, "Przedmiot zniknie z planu. Pliki (nagrania, transkrypcje, lekcje) zostaną na dysku.", "Usuń", true))) return;
       await api(`/api/subjects/${s.id}`, "DELETE"); toast("Usunięto"); go("#przedmioty"); refresh(); }, "ghost danger left", "trash"),
+      isNew ? null : s.archived ? btn("Przywróć z archiwum", () => { closeModal(); restoreSubject(s); }, "ghost")
+        : btn("Do archiwum", async () => { await api(`/api/subjects/${s.id}/archive`, "POST", { archived: true });
+          closeModal(); toast(`„${s.name}” jest w archiwum`); go("#przedmioty"); refresh(); }, "ghost", "layers"),
       btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, isNew ? "Dodaj przedmiot" : "Zapisz")));
   modal(h("h2", {}, isNew ? "Nowy przedmiot" : "Ustawienia przedmiotu"), f);
 }
@@ -979,6 +1089,8 @@ function render(force) {
   if (S.project) {
     document.getElementById("proj-name").textContent = S.project.name;
     document.getElementById("proj-dot").style.background = S.project.color;
+    const ps = document.getElementById("proj-sem");
+    ps.hidden = !S.data.semester.code; ps.textContent = S.data.semester.code || ""; ps.title = S.data.semester.name || "";
     document.title = `${S.project.name} — StudyFlow`;
   }
   const left = document.getElementById("rc-left");

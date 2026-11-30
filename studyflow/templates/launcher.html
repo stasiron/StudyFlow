@@ -54,8 +54,8 @@ h2 { font: 650 12.5px/1 var(--font); text-transform: uppercase; letter-spacing: 
 .card p { margin: 0 0 16px; color: var(--muted); font-size: 13.5px; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); font-weight: 500; margin-bottom: 12px; }
 .row { display: flex; gap: 8px; }
-input { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 9px; padding: 8px 11px; font: 14.5px var(--font); flex: 1; min-width: 0; }
-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+input, select { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 9px; padding: 8px 11px; font: 14.5px var(--font); flex: 1; min-width: 0; }
+input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .err { color: var(--bad); font-size: 13px; margin: 4px 0 0; }
 .foot { margin-top: auto; padding-top: 24px; color: var(--faint); font-size: 12.5px; text-align: center; }
 .empty { padding: 26px; text-align: center; color: var(--muted); }
@@ -95,7 +95,7 @@ async function render() {
     <div class="proj" data-id="${esc(p.id)}">
       <div class="badge" style="background:${esc(p.color)}">${esc(p.name.charAt(0).toUpperCase())}</div>
       <div class="grow"><div class="t">${esc(p.name)}</div>
-        <div class="s">${p.exists ? `${p.subjects} przedm. · ${when(p.last_opened)}` : "folder nie istnieje"} · ${esc(p.path)}</div></div>
+        <div class="s">${p.exists ? `${p.sem_code ? esc(p.sem_code) + " · " : ""}${p.subjects} przedm. · ${when(p.last_opened)}` : "folder nie istnieje"} · ${esc(p.path)}</div></div>
       ${p.running ? '<span class="pill">otwarty</span>' : ""}${p.exists ? "" : '<span class="pill missing">brak folderu</span>'}
       <button class="menu-btn" data-menu="${esc(p.id)}" title="Więcej">⋯</button>
     </div>`).join("");
@@ -134,6 +134,9 @@ $("#new").addEventListener("click", async () => {
   f.innerHTML = `<div class="card"><h3>Nowy projekt</h3><p>Np. „Fizyka — semestr zimowy 2026/27” albo „Studia brata”. Projekt to osobny folder z całą nauką.</p>
     <label>Nazwa<input id="pname" placeholder="np. Studia 2026/27"></label>
     <label>Folder<div class="row"><input id="ppath"><button class="btn" id="pick" type="button">Wybierz…</button></div></label>
+    <label>Zaczynasz od semestru<div class="row"><select id="psemk" style="flex:1"><option value="Z">zimowy (Z)</option><option value="L">letni (L)</option></select>
+      <input id="psemn" type="number" min="1" max="9" value="1" style="flex:0 0 80px" title="Rok studiów"></div>
+      <span style="font-size:12px;color:var(--faint);font-weight:400">np. Z1 = semestr zimowy, 1. rok. Na koniec semestru przejdziesz do kolejnego (Ustawienia → Semestr).</span></label>
     <div id="perr"></div>
     <div class="actions" style="margin-top:6px"><button class="btn primary" id="create">Utwórz i otwórz</button><button class="btn ghost" id="cancel">Anuluj</button></div></div>`;
   let touched = false;
@@ -146,7 +149,7 @@ $("#new").addEventListener("click", async () => {
   $("#pick").addEventListener("click", async () => { const d = await api.choose_folder(); if (d) { path.value = d; touched = true; } });
   $("#cancel").addEventListener("click", () => (f.innerHTML = ""));
   $("#create").addEventListener("click", async () => {
-    const r = await api.create(name.value, path.value);
+    const r = await api.create(name.value, path.value, $("#psemk").value + Math.max(1, Number($("#psemn").value) || 1));
     if (r.error) { $("#perr").innerHTML = `<p class="err">${esc(r.error)}</p>`; return; }
     toast("Otwieram nowy projekt…");
     await api.open(r.project.id);

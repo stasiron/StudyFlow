@@ -21,8 +21,9 @@ from starlette.types import Scope
 from . import (__version__, backup, claude_tools, engine, holidays, importer, jobs, materials, schedule, site, tailnet,
                workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
-from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATS, SUBJECTS_DIR, TERMINOLOGY,
-                    default_forms, get_store, new_id, reset_store, slugify)
+from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
+                    TERMINOLOGY, default_forms, get_store, new_id, next_semester_code, normalize_semester_code,
+                    reset_store, slugify, suggest_semester)
 
 log = logging.getLogger("studyflow")
 
@@ -199,8 +200,10 @@ def _upsert(collection: str, item: dict, id_key: str = "id") -> dict:
 
 
 def _find_subject_by_name(store, name: str) -> dict | None:
+    """Przedmiot o tej nazwie — najpierw wśród aktywnych, potem w archiwum."""
     key = name.strip().casefold()
-    return next((x for x in store.snapshot()["subjects"] if x["name"].strip().casefold() == key), None)
+    same = [x for x in store.snapshot()["subjects"] if x["name"].strip().casefold() == key]
+    return next((x for x in same if not x.get("archived")), same[0] if same else None)
 
 
 def _clean_forms(store, sid: str, forms_in: list) -> list[dict]:
@@ -279,6 +282,7 @@ def save_subject(item: dict = Body(...)):
     clean["name"] = name
     if is_new:
         clean["forms"] = default_forms()
+        clean["archived"] = ""
     out = _upsert("subjects", clean)
     store.subject_dir(out["id"]).mkdir(parents=True, exist_ok=True)
     if isinstance(item.get("forms"), list):
@@ -356,8 +360,11 @@ def save_schedule(item: dict = Body(...)):
         if match:
             sid, title = match["id"], ""
     if sid:
-        if not store.subject(sid):
+        subj = store.subject(sid)
+        if not subj:
             raise HTTPException(400, "Nie ma takiego przedmiotu")
+        if subj.get("archived") and not item.get("id"):
+            _set_archived(store, sid, False)  # nowe zajęcia przedmiotu z archiwum → znów aktywny
         kind = item.get("kind") or DEFAULT_FORM
         if not store.has_form(sid, kind):
             raise HTTPException(400, "Ten przedmiot nie ma takiej formy zajęć")
@@ -390,6 +397,7 @@ def save_schedule(item: dict = Body(...)):
     }
     if not item.get("id"):
         clean["skip"] = []
+        clean["semester"] = store.snapshot()["semester"].get("code", "")
     out = _upsert("schedule", clean)
     if sid:
         workspace.ensure_class(store, sid, kind)
@@ -473,15 +481,127 @@ def week(start: str):
     }
 
 
+def _clean_semester(item: dict, current: dict | None = None) -> dict:
+    current = current or {}
+    code = normalize_semester_code(item.get("code", current.get("code", "")))
+    if item.get("code") and not code:
+        raise HTTPException(400, "Semestr to Z albo L i numer, np. Z1")
+    sem = {"code": code}
+    for k in ("start", "end"):
+        v = item.get(k, current.get(k, ""))
+        if v and not schedule.parse_date(v):
+            raise HTTPException(400, "Niepoprawna data")
+        sem[k] = v or ""
+    if sem["start"] and sem["end"] and sem["end"] < sem["start"]:
+        raise HTTPException(400, "Koniec semestru jest przed początkiem")
+    sem["name"] = (item.get("name", current.get("name", "")) or "").strip()
+    return sem
+
+
 @app.post("/api/semester")
 def save_semester(item: dict = Body(...)):
+    store = get_store()
+    sem = _clean_semester(item, store.snapshot()["semester"])
+    if sem["code"] and any(s.get("code") == sem["code"] for s in store.snapshot()["semesters"]):
+        raise HTTPException(400, f"Semestr {sem['code']} jest już zakończony — wybierz inny")
+    if sem["code"] and not sem["name"]:
+        sem["name"] = suggest_semester(sem["code"], today=schedule.parse_date(sem["start"]))["name"]
+
     def fn(d):
-        d["semester"] = {"name": item.get("name", ""), "start": item.get("start", ""), "end": item.get("end", "")}
+        d["semester"] = sem
         d["days_off"] = [x for x in item.get("days_off", d["days_off"]) if schedule.parse_date(x.get("date"))]
 
-    get_store().update(fn)
+    store.update(fn)
     schedule_rebuild()
     return {"ok": True}
+
+
+@app.get("/api/semester/next")
+def semester_next():
+    """Propozycja następnego semestru (do okna „Zakończ semestr”)."""
+    cur = get_store().snapshot()["semester"]
+    return suggest_semester(next_semester_code(cur.get("code", "")), after=cur.get("end") or "")
+
+
+def _carry_entry(e: dict, sem: dict) -> dict:
+    """Kopia powtarzającego się wpisu planu do nowego semestru (stary zostaje w historii)."""
+    new = {**e, "id": new_id(), "semester": sem["code"], "until": "", "skip": []}
+    if e.get("repeat") == "weekly" or not sem.get("start"):
+        new["date"] = ""
+    else:  # every_n / monthly / odd / even liczą się od początku nowego semestru
+        start = schedule.parse_date(sem["start"])
+        new["date"] = (start + timedelta(days=(int(e.get("weekday", 0)) - start.weekday()) % 7)).isoformat()
+    return new
+
+
+@app.post("/api/semester/end")
+def semester_end(item: dict = Body(...)):
+    """Koniec semestru: stary trafia do historii (z planem), przedmioty zostają w planie / bez planu / w archiwum.
+
+    subjects: {sid: "plan" | "keep" | "archive"} (brak = archive), carry_entries: [id wpisów bez przedmiotu]."""
+    store = get_store()
+    data = store.snapshot()
+    old = data["semester"]
+    old_code = old.get("code") or ""
+    if not old_code:
+        raise HTTPException(400, "Najpierw wybierz, który to semestr (np. Z1) — Plan → Semestr")
+    nxt = _clean_semester(item.get("next") or {}, {})
+    if not nxt["code"]:
+        raise HTTPException(400, "Wybierz następny semestr (np. L1)")
+    if nxt["code"] == old_code or any(s.get("code") == nxt["code"] for s in data["semesters"]):
+        raise HTTPException(400, f"Semestr {nxt['code']} już był — wybierz inny")
+    if not nxt["name"]:
+        nxt["name"] = suggest_semester(nxt["code"], after=old.get("end") or "")["name"]
+    choice = item.get("subjects") or {}
+    carry = set(item.get("carry_entries") or [])
+    bk = backup.make_backup(store, "przed-koncem-semestru")
+
+    def fn(d):
+        for e in d["schedule"]:
+            if not e.get("semester"):
+                e["semester"] = old_code
+        d["semesters"].append({**d["semester"], "code": old_code, "ended": date.today().isoformat()})
+        d["semester"] = nxt
+        archived = []
+        for s in d["subjects"]:
+            if s.get("archived"):
+                continue
+            if choice.get(s["id"], "archive") == "archive":
+                s["archived"] = old_code
+                archived.append(s["id"])
+        copies = [_carry_entry(e, nxt) for e in d["schedule"] if e.get("semester") == old_code
+                  and e.get("repeat") in REPEATING
+                  and ((e.get("subject") and choice.get(e["subject"]) == "plan" and e["subject"] not in archived)
+                       or (not e.get("subject") and e["id"] in carry))]
+        d["schedule"].extend(copies)
+        return {"archived": len(archived), "carried": len(copies)}
+
+    out = store.update(fn)
+    schedule_rebuild()
+    return {"ok": True, **out, "semester": nxt, "backup": (bk or {}).get("name", "")}
+
+
+def _set_archived(store, sid: str, archived: bool) -> dict:
+    code = store.snapshot()["semester"].get("code") or "archiwum"
+
+    def fn(d):
+        for s in d["subjects"]:
+            if s["id"] == sid:
+                s["archived"] = (s.get("archived") or code) if archived else ""
+                return dict(s)
+        return None
+
+    out = store.update(fn)
+    if out is None:
+        raise HTTPException(404, "Nie ma takiego przedmiotu")
+    schedule_rebuild()
+    return out
+
+
+@app.post("/api/subjects/{sid}/archive")
+def archive_subject(sid: str, item: dict = Body(...)):
+    """Przedmiot do archiwum albo z powrotem (lekcje, materiały i nagrania zostają)."""
+    return _set_archived(get_store(), sid, bool(item.get("archived", True)))
 
 
 @app.post("/api/settings")

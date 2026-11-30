@@ -9,8 +9,9 @@ forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Rozmowy z 
 
 1. Pobierz i rozpakuj StudyFlow (albo `git clone`).
 2. Kliknij dwukrotnie **`Zainstaluj.bat`**. Zainstaluje się `uv`, Python i aplikacja (bez uprawnień administratora),
-   a na pulpicie pojawi się skrót **StudyFlow**.
-3. Uruchom StudyFlow skrótem z pulpitu — najpierw wybierasz projekt, potem otwiera się jego okno. Wszystko działa lokalnie na Twoim komputerze (nic nie jest wystawiane do internetu). Gdyby okno nie działało, `StudyFlow.bat --browser` otworzy ten sam panel w przeglądarce; log jest w `%LOCALAPPDATA%\StudyFlow\studyflow.log`.
+   a StudyFlow pojawi się w **menu Start**, na pulpicie i w **Ustawienia → Aplikacje** (stamtąd też go odinstalujesz —
+   usuwa skróty i wpis, Twoje dane zostają).
+3. Uruchom StudyFlow z menu Start albo skrótem z pulpitu — najpierw wybierasz projekt, potem otwiera się jego okno. Wszystko działa lokalnie na Twoim komputerze (nic nie jest wystawiane do internetu). Gdyby okno nie działało, `StudyFlow.bat --browser` otworzy ten sam panel w przeglądarce; log jest w `%LOCALAPPDATA%\StudyFlow\studyflow.log`.
 4. **Ustawienia → Rozpoznawanie mowy**: zainstaluj silnik (karta NVIDIA = szybko, sam procesor = wolniej)
    i pobierz model. Aplikacja przychodzi bez modelu — pobierasz tylko to, czego chcesz używać:
 
@@ -77,11 +78,28 @@ Transkrypcja nagrań działa lokalnie (WhisperX) i z Claude nie korzysta.
 ## Projekty
 
 Każdy projekt to niezależny folder nauki — własny plan, przedmioty, nagrania, lekcje i ustawienia języka.
-Np. osobny projekt na każdy semestr, kierunek albo dla innej osoby na tym samym komputerze.
+Np. osobny projekt na kierunek albo dla innej osoby na tym samym komputerze. Kolejne semestry są w tym samym projekcie.
+
+### Semestry
+
+- Semestr ma kod: **Z** (zimowy) albo **L** (letni) i rok studiów — Z1 → L1 → Z2 → L2… Nowy projekt pyta,
+  od którego semestru zaczynasz; w starszym projekcie wybierz go w **Plan zajęć → Semestr**.
+- **Ustawienia → Semestr → Zakończ semestr…**: podajesz następny semestr (kod, nazwa i daty są podpowiedziane)
+  i dla każdego przedmiotu wybierasz: *Zostaje w planie* (zajęcia przechodzą dalej), *Zostaje bez planu* albo
+  *Archiwum* (domyślnie). Przed zmianą robi się kopia zapasowa.
+- Stary plan zostaje w historii: poprzednie tygodnie pokazują dawne zajęcia, a spóźnione nagrania z tamtego
+  semestru same trafiają do właściwego przedmiotu.
+- Przedmioty w archiwum znikają z list, ale ich lekcje, materiały i nagrania zostają — **Przedmioty → Archiwum**
+  (z przyciskiem *Przywróć*). Przedmiot można też odłożyć do archiwum ręcznie w jego ustawieniach.
 
 - Skrót **StudyFlow** otwiera listę projektów: *Nowy projekt*, *Otwórz istniejący folder…*.
 - Każdy projekt działa we **własnym oknie** — możesz mieć otwartych kilka naraz.
 - Menu ⋯ przy projekcie → **Skrót na pulpicie** — skrót, który od razu otwiera ten projekt.
+- **Pasek zadań**: prawy klik na ikonie StudyFlow → *Przypnij do paska zadań*. Przypięta ikona uruchamia StudyFlow,
+  a jej prawy klik pokazuje listę **Projekty** — otwiera wybrany projekt od razu. Wszystkie okna StudyFlow mają jedną
+  ikonę (AppUserModelID `StudyFlow.App`, ten sam w skrócie w menu Start). Ponowne uruchomienie StudyFlow pokazuje
+  już otwarte okno zamiast otwierać drugie. Brakujący skrót w menu Start i wpis w Aplikacjach StudyFlow odtwarza
+  sam przy starcie (`python -m studyflow --install` robi to ręcznie, `--uninstall` usuwa).
 - W oknie projektu przycisk **Zmień** (pasek boczny, u góry) otwiera listę projektów.
 - Transkrypcje z kilku projektów i tak idą po kolei (jedna karta graficzna).
 

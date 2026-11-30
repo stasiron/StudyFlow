@@ -90,7 +90,7 @@ def env(tmp_path, monkeypatch):
 
 
 def test_migration_v1(env):
-    from studyflow.store import get_store, reset_store
+    from studyflow.store import DATA_VERSION, get_store, reset_store
     root = env / "Nauka"
     root.mkdir(parents=True, exist_ok=True)
     v1 = {
@@ -103,7 +103,7 @@ def test_migration_v1(env):
     reset_store()  # wczytaj od nowa — jak przy starcie nowej wersji aplikacji
     s = get_store()
     d = s.snapshot()
-    assert d["version"] == 2
+    assert d["version"] == DATA_VERSION
     assert [f["name"] for f in d["subjects"][0]["forms"]] == ["Ogólne", "Wykład", "Ćwiczenia", "Laboratorium"]
     assert "kinds" not in d["subjects"][0]
     assert d["schedule"][0]["repeat"] == "odd" and "weeks" not in d["schedule"][0]

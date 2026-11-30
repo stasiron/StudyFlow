@@ -26,10 +26,11 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from .config import (LOCAL_DIR, PACKAGE_DIR, add_project, default_data_dir, ensure_projects, load_config,
+from . import winapp
+from .config import (CONFIG_DIR, LOCAL_DIR, PACKAGE_DIR, add_project, default_data_dir, ensure_projects, load_config,
                      remove_project, save_config, set_active_project)
 
-ICON = PACKAGE_DIR / "resources" / "icon" / "studyflow.ico"
+ICON = winapp.ICON
 ICON_PNG = PACKAGE_DIR / "static" / "icon.png"
 LOG_FILE = LOCAL_DIR / "studyflow.log"
 RUN_DIR = LOCAL_DIR / "running"
@@ -73,12 +74,32 @@ def _message_box(text: str, title: str = "StudyFlow", ask: bool = False) -> bool
 
 
 def _set_app_id() -> None:
+    """Okna StudyFlow to dla Windows osobna aplikacja (a nie „pythonw.exe”): ikona na pasku zadań, przypinanie.
+    Ten sam ID ma skrót w menu Start (winapp.ensure_registered) — z niego przypięta ikona uruchamia StudyFlow."""
     if sys.platform == "win32":
         try:
             import ctypes  # noqa: PLC0415
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("StudyFlow.App")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(winapp.APP_ID)
         except Exception:  # noqa: BLE001
             pass
+
+
+def _update_jump_list() -> None:
+    projects = sorted(load_config().projects, key=lambda p: p.get("last_opened") or "", reverse=True)
+    winapp.safe(winapp.set_jump_list, projects)
+
+
+def _refresh_jump_list() -> None:
+    """Prawy klik na ikonie StudyFlow na pasku zadań → lista projektów (w tle, nie blokuje okna)."""
+    threading.Thread(target=_update_jump_list, name="jumplist", daemon=True).start()
+
+
+def _register_in_background() -> None:
+    """Skrót w menu Start + wpis w Aplikacjach, gdy ich brakuje (np. po aktualizacji), i lista skoków."""
+    def run():
+        winapp.safe(winapp.ensure_registered)
+        _update_jump_list()
+    threading.Thread(target=run, name="shell-integration", daemon=True).start()
 
 
 def _wait_ready(port: int, timeout: float = 120, thread: threading.Thread | None = None) -> bool:
@@ -103,9 +124,7 @@ def _focus(port: int) -> bool:
 
 
 def _gui_python() -> str:
-    exe = Path(sys.executable)
-    w = exe.with_name("pythonw.exe")
-    return str(w if w.exists() else exe)
+    return str(winapp.gui_python())
 
 
 def spawn(args: list[str]) -> None:
@@ -280,6 +299,7 @@ class LauncherApi:
                 data = json.loads((path / "studyflow.json").read_text(encoding="utf-8"))
                 info["subjects"] = len(data.get("subjects", []))
                 info["semester"] = (data.get("semester") or {}).get("name", "")
+                info["sem_code"] = (data.get("semester") or {}).get("code", "")
             except (OSError, json.JSONDecodeError):
                 pass
             out.append({**p, **info, "exists": path.exists(), "running": running_port(p["id"]) is not None})
@@ -312,7 +332,7 @@ class LauncherApi:
         res = self._window.create_file_dialog(webview.FileDialog.FOLDER)
         return res[0] if res else None
 
-    def create(self, name: str, path: str):
+    def create(self, name: str, path: str, sem_code: str = ""):
         name = (name or "").strip()
         if not name:
             return {"error": "Podaj nazwę projektu"}
@@ -323,7 +343,9 @@ class LauncherApi:
             p.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             return {"error": f"Nie można utworzyć folderu: {e}"}
+        init_project_data(p, sem_code)
         proj = add_project(name, str(p))
+        _refresh_jump_list()
         return {"project": proj}
 
     def add_existing(self):
@@ -337,7 +359,9 @@ class LauncherApi:
             name = (data.get("semester") or {}).get("name") or name
         except (OSError, json.JSONDecodeError):
             pass
-        return {"project": add_project(name, str(p))}
+        proj = add_project(name, str(p))
+        _refresh_jump_list()
+        return {"project": proj}
 
     def rename(self, pid: str, name: str):
         cfg = load_config()
@@ -345,10 +369,12 @@ class LauncherApi:
         if p and name.strip():
             p["name"] = name.strip()
             save_config(cfg)
+            _refresh_jump_list()
         return True
 
     def remove(self, pid: str):
         remove_project(pid)
+        _refresh_jump_list()
         return True
 
     def reveal(self, pid: str):
@@ -369,37 +395,95 @@ class LauncherApi:
         return create_shortcut(f"StudyFlow – {p['name']}", ["--project", pid])
 
 
+def init_project_data(folder: Path, sem_code: str) -> bool:
+    """Nowy projekt zaczyna się od wybranego semestru (np. Z1). Istniejących danych nie nadpisuje."""
+    from .store import initial_data, normalize_semester_code, suggest_semester  # noqa: PLC0415
+    f = Path(folder) / "studyflow.json"
+    code = normalize_semester_code(sem_code)
+    if f.exists() or not code:
+        return False
+    f.write_text(json.dumps(initial_data(suggest_semester(code)), ensure_ascii=False, indent=2), encoding="utf-8")
+    return True
+
+
 def create_shortcut(name: str, args: list[str]) -> dict:
+    """Skrót na pulpicie (np. „StudyFlow – Fizyka”), z AppUserModelID — okno trafia pod ikonę StudyFlow na pasku."""
     safe = "".join(c for c in name if c not in '<>:"/\\|?*').strip()
-    ps = (
-        "$d=[Environment]::GetFolderPath('Desktop');"
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d $env:SF_NAME));"
-        "$s.TargetPath=$env:SF_TARGET;$s.Arguments=$env:SF_ARGS;$s.WorkingDirectory=$env:SF_CWD;"
-        "$s.IconLocation=$env:SF_ICON;$s.Description='StudyFlow';$s.Save()"
-    )
-    env = {**os.environ, "SF_NAME": safe + ".lnk", "SF_TARGET": _gui_python(), "SF_ARGS": " ".join(["-m", "studyflow", *args]),
-           "SF_CWD": str(APP_DIR), "SF_ICON": f"{ICON},0"}
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], env=env, capture_output=True,
-                       text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if r.returncode != 0:
-        return {"error": (r.stderr or "Nie udało się utworzyć skrótu").strip()[:300]}
+    try:
+        winapp.write_shortcut(winapp.desktop_dir() / f"{safe}.lnk", args, description=name)
+    except OSError as e:
+        return {"error": f"Nie udało się utworzyć skrótu: {e}"[:300]}
     return {"ok": True, "name": safe}
+
+
+LAUNCHER_ID = "_start"
+LAUNCHER_TITLE = "StudyFlow"
+
+
+def _launcher_already_open(timeout: float = 20) -> bool:
+    """Okno wyboru projektu jest już otwarte w innym procesie → pokaż je zamiast otwierać drugie."""
+    pid_file = RUN_DIR / f"{LAUNCHER_ID}.pid"
+    deadline = time.monotonic() + timeout
+    while True:
+        if _lock_project(LAUNCHER_ID):
+            pid_file.write_text(str(os.getpid()), encoding="utf-8")
+            return False
+        if sys.platform != "win32" or time.monotonic() > deadline:
+            return False  # nie umiemy go pokazać — lepiej drugie okno niż żadne
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pid = 0
+        if pid and winapp.focus_process_window(pid, LAUNCHER_TITLE):
+            return True
+        time.sleep(0.3)
 
 
 def run_launcher() -> None:
     import webview  # noqa: PLC0415
 
+    if _launcher_already_open():
+        return
+
     api = LauncherApi()
     html = (PACKAGE_DIR / "templates" / "launcher.html").read_text(encoding="utf-8")
     icon = base64.b64encode(ICON_PNG.read_bytes()).decode() if ICON_PNG.exists() else ""
     html = html.replace("{{ICON}}", f"data:image/png;base64,{icon}")
-    window = webview.create_window("StudyFlow", html=html, js_api=api, width=820, height=640, min_size=(640, 520),
+    window = webview.create_window(LAUNCHER_TITLE, html=html, js_api=api, width=820, height=640, min_size=(640, 520),
                                    background_color="#F6F5F1")
     api._window = window
     window.events.shown += lambda: _set_window_icon(window)
     storage = LOCAL_DIR / "webview" / "_start"
     storage.mkdir(parents=True, exist_ok=True)
     webview.start(private_mode=False, storage_path=str(storage))
+
+
+# ---------------------------------------------------------------- instalacja w systemie
+def run_install(desktop: bool = True) -> None:
+    if sys.platform != "win32":
+        print("Skróty i wpis w Aplikacjach są tylko w Windows.")
+        return
+    for line in winapp.install(desktop=desktop):
+        print("  " + line)
+    _update_jump_list()
+
+
+def run_uninstall() -> None:
+    if sys.platform != "win32":
+        return
+    if not _message_box("Odinstalować StudyFlow?\n\nUsunę skróty (menu Start, pulpit, skróty projektów) i wpis "
+                        "w Ustawienia → Aplikacje.\n\nTwoje projekty, nagrania, lekcje i ustawienia ZOSTAJĄ "
+                        "na dysku.", ask=True):
+        return
+    try:
+        removed = winapp.uninstall()
+    except OSError as e:
+        _message_box(f"Nie udało się odinstalować StudyFlow:\n{e}")
+        return
+    _message_box(f"StudyFlow odinstalowany (usunięte skróty: {len(removed)}).\n\n"
+                 "Jeśli StudyFlow jest przypięty do paska zadań, odepnij go prawym przyciskiem.\n"
+                 f"Folder programu możesz teraz usunąć ręcznie:\n{APP_DIR}\n\n"
+                 f"Twoje dane zostały, ustawienia są w:\n{CONFIG_DIR}")
 
 
 # ---------------------------------------------------------------- start
@@ -409,10 +493,19 @@ def main():
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--browser", action="store_true", help="panel w przeglądarce zamiast okna aplikacji")
     ap.add_argument("--no-browser", action="store_true", help="tylko serwer (bez okna i przeglądarki)")
+    ap.add_argument("--install", action="store_true", help="skróty (menu Start, pulpit) i wpis w Aplikacjach")
+    ap.add_argument("--no-desktop", action="store_true", help="przy --install: bez skrótu na pulpicie")
+    ap.add_argument("--uninstall", action="store_true", help="usuń skróty i wpis w Aplikacjach (dane zostają)")
     args = ap.parse_args()
 
     _setup_logging()
     _set_app_id()
+    if args.install:
+        run_install(desktop=not args.no_desktop)
+        return
+    if args.uninstall:
+        run_uninstall()
+        return
     cfg = ensure_projects()
 
     def pick(pid: str | None) -> dict | None:
@@ -442,6 +535,7 @@ def main():
         run_browser(args.port or cfg.port, open_browser=True)
         return
 
+    _register_in_background()
     if not args.project:
         run_launcher()
         return

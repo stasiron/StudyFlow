@@ -45,6 +45,22 @@
 </ol>
 {% else %}<p class="empty">Nie ma jeszcze przedmiotów. Dodaj je w StudyFlow → Plan zajęć.</p>{% endif %}
 
+{% if archive %}
+<h2>Archiwum</h2>
+{% for sem in archive %}
+<p class="note">{{ sem.name }}</p>
+<ol class="toc">
+{% for t in sem.tiles %}
+  <li><span class="num dotcol"><span class="dot" style="background: {{ t.subject.color or '#a3341f' }}"></span></span>
+    <span class="grow"><a href="przedmioty/{{ t.subject.id }}/index.html">{{ t.subject.name }}</a>
+      <span class="forms">
+      {% for k in t.kinds %}<a href="przedmioty/{{ t.subject.id }}/{{ k.kind }}/index.html">{{ form_name(t.subject.id, k.kind) }}</a><span class="n">{{ k.lessons|lekcje }}</span>{% endfor %}
+      </span></span></li>
+{% endfor %}
+</ol>
+{% endfor %}
+{% endif %}
+
 <h2>Ostatnie lekcje</h2>
 {% if recent %}
 <ol class="toc">

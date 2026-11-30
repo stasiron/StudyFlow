@@ -24,7 +24,10 @@ LEGACY_FORMS: dict[str, str] = {
     "ogolny": DEFAULT_FORM_NAME,
 }
 REPEATS = ("once", "weekly", "odd", "even", "every_n", "monthly", "dates")
-DATA_VERSION = 2
+DATA_VERSION = 3
+# wpisy planu, które się powtarzają (przechodzą do nowego semestru); once/dates to konkretne daty
+REPEATING = ("weekly", "odd", "even", "every_n", "monthly")
+SEMESTER_KINDS = {"Z": "zimowy", "L": "letni"}
 
 EVENT_KINDS: dict[str, str] = {
     "kolokwium": "Kolokwium",
@@ -68,11 +71,15 @@ DEFAULT_DATA: dict[str, Any] = {
             "denoise": True,
         },
     },
-    "semester": {"name": "", "start": "", "end": ""},
-    "subjects": [],      # {id, name, color, forms: [{id, name}], class_language, study_language, terminology, glossary}
+    # bieżący semestr; code: "Z1" (zimowy, 1. rok), "L1" (letni), "Z2"… — puste = jeszcze nie wybrany
+    "semester": {"code": "", "name": "", "start": "", "end": ""},
+    "semesters": [],     # zakończone semestry (historia): {code, name, start, end, ended}
+    # archived: "" = aktywny, inaczej kod semestru, po którym trafił do archiwum (lekcje i pliki zostają)
+    "subjects": [],      # {id, name, color, forms: [{id, name}], archived, class_language, study_language, terminology, glossary}
     # zajęcia w planie; subject=None → zwykły wpis w kalendarzu (title), bez nagrań i lekcji
+    # semester: kod semestru wpisu ("" = bieżący) — stary plan zostaje w historii z datami swojego semestru
     "schedule": [],      # {id, subject, title, kind(=id formy), weekday(0=pon), date, start, end, room, notes,
-                         #  repeat: once|weekly|odd|even|every_n|monthly|dates, every, dates, until, skip}
+                         #  repeat: once|weekly|odd|even|every_n|monthly|dates, every, dates, until, skip, semester}
     "events": [],        # {id, subject, kind, date, time, end, room, title, notes}
     "days_off": [],      # {date, note}
     "recordings": [],    # patrz importer.py
@@ -110,7 +117,75 @@ def normalize_entry(e: dict[str, Any]) -> dict[str, Any]:
     e.setdefault("dates", [])
     e.setdefault("until", "")
     e.setdefault("skip", [])
+    e.setdefault("semester", "")
     return e
+
+
+# ---------------------------------------------------------------- semestry
+def parse_semester_code(code: str) -> tuple[str, int] | None:
+    m = re.fullmatch(r"\s*([ZzLl])\s*(\d{1,2})\s*", code or "")
+    return (m.group(1).upper(), int(m.group(2))) if m else None
+
+
+def normalize_semester_code(code: str) -> str:
+    p = parse_semester_code(code)
+    return f"{p[0]}{p[1]}" if p else ""
+
+
+def next_semester_code(code: str) -> str:
+    """Z1 → L1 → Z2 → L2… (cyfra = rok studiów). Bez kodu: Z1."""
+    p = parse_semester_code(code)
+    if not p:
+        return "Z1"
+    kind, n = p
+    return f"L{n}" if kind == "Z" else f"Z{n + 1}"
+
+
+def suggest_semester(code: str, today: date | None = None, after: str = "") -> dict[str, str]:
+    """Propozycja nazwy i dat semestru (do poprawienia przez użytkownika).
+
+    Zimowy: 1 października – 15 lutego, letni: 16 lutego – 30 czerwca. `after` = koniec poprzedniego
+    semestru (ISO) — nowy zaczyna się po nim; bez tego rok akademicki wynika z dzisiejszej daty."""
+    code = normalize_semester_code(code) or "Z1"
+    kind = code[0]
+
+    def bounds(y: int) -> tuple[date, date]:  # y = pierwszy rok roku akademickiego y/y+1
+        if kind == "Z":
+            return date(y, 10, 1), date(y + 1, 2, 15)
+        return date(y + 1, 2, 16), date(y + 1, 6, 30)
+
+    if after:  # pierwszy taki semestr, który zaczyna się po poprzednim
+        ref = date.fromisoformat(after)
+        year = next(y for y in range(ref.year - 2, ref.year + 3) if bounds(y)[0] > ref)
+    else:  # trwający albo najbliższy semestr tego rodzaju
+        ref = today or date.today()
+        year = next(y for y in range(ref.year - 2, ref.year + 3) if bounds(y)[1] >= ref)
+    start, end = bounds(year)
+    return {"code": code, "name": f"{code} · semestr {SEMESTER_KINDS[kind]} {year}/{str(year + 1)[-2:]}",
+            "start": start.isoformat(), "end": end.isoformat()}
+
+
+def semester_by_code(data: dict[str, Any], code: str) -> dict[str, Any] | None:
+    cur = data.get("semester") or {}
+    if not code or code == cur.get("code"):
+        return cur
+    return next((s for s in data.get("semesters", []) if s.get("code") == code), None)
+
+
+def entry_semester(entry: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+    """Semestr, w którym obowiązuje wpis planu (jego daty ograniczają zajęcia co tydzień)."""
+    return semester_by_code(data, entry.get("semester") or "") or data.get("semester") or {}
+
+
+def active_subjects(data: dict[str, Any]) -> list[dict[str, Any]]:
+    return [s for s in data.get("subjects", []) if not s.get("archived")]
+
+
+def initial_data(semester: dict[str, str]) -> dict[str, Any]:
+    """studyflow.json nowego projektu (z wybranym semestrem startowym)."""
+    data = copy.deepcopy(DEFAULT_DATA)
+    data["semester"] = {k: semester.get(k, "") for k in ("code", "name", "start", "end")}
+    return data
 
 
 def migrate(data: dict[str, Any]) -> bool:
@@ -135,8 +210,19 @@ def migrate(data: dict[str, Any]) -> bool:
             e["repeat"] = {"odd": "odd", "even": "even"}.get(weeks, "weekly")
         data["version"] = DATA_VERSION
         changed = True
-    # zawsze: każdy przedmiot ma „Ogólne”, każdy wpis ma komplet pól
+    if int(data.get("version") or 1) < 3:
+        # wersja 2 → 3: semestry (kod semestru, historia, archiwum przedmiotów) — pola dopisuje pętla niżej
+        data["version"] = DATA_VERSION
+        changed = True
+    sem = data.setdefault("semester", {})
+    if sem.get("code") != normalize_semester_code(sem.get("code", "")):
+        sem["code"] = normalize_semester_code(sem.get("code", ""))
+        changed = True
+    # zawsze: każdy przedmiot ma „Ogólne” i pole archived, każdy wpis ma komplet pól
     for s in data.get("subjects", []):
+        if "archived" not in s:
+            s["archived"] = ""
+            changed = True
         forms = s.get("forms") or []
         if not any(f.get("id") == DEFAULT_FORM for f in forms):
             s["forms"] = default_forms() + forms

@@ -24,19 +24,11 @@ Write-Host "Instaluje StudyFlow..."
 & $uv sync --no-dev
 if ($LASTEXITCODE -ne 0) { throw "uv sync nie powiodl sie." }
 
-# 3. Skrot na pulpicie
-$desktop = [Environment]::GetFolderPath("Desktop")
-$lnk = Join-Path $desktop "StudyFlow.lnk"
-$ws = New-Object -ComObject WScript.Shell
-$s = $ws.CreateShortcut($lnk)
-# okno aplikacji bez konsoli (pythonw), z wlasna ikona
-$s.TargetPath = Join-Path $App ".venv\Scripts\pythonw.exe"
-$s.Arguments = "-m studyflow"
-$s.WorkingDirectory = $App
-$s.IconLocation = (Join-Path $App "studyflow\resources\icon\studyflow.ico") + ",0"
-$s.Description = "StudyFlow - nauka z nagran zajec"
-$s.Save()
-Write-Host "Skrot: $lnk"
+# 3. Skroty (menu Start + pulpit) i wpis w Ustawienia -> Aplikacje
+#    Skroty maja AppUserModelID "StudyFlow.App" - dzieki temu okno ma ikone StudyFlow na pasku zadan
+#    i da sie je przypiac (przypieta ikona uruchamia StudyFlow).
+& (Join-Path $App ".venv\Scripts\python.exe") -m studyflow --install
+if ($LASTEXITCODE -ne 0) { throw "Nie udalo sie utworzyc skrotow StudyFlow." }
 
 # 4. Claude Code
 if (Get-Command claude -ErrorAction SilentlyContinue) {
@@ -48,5 +40,6 @@ if (Get-Command claude -ErrorAction SilentlyContinue) {
 }
 
 Write-Host ""
-Write-Host "Gotowe! Uruchom StudyFlow skrotem na pulpicie." -ForegroundColor Green
+Write-Host "Gotowe! StudyFlow jest w menu Start i na pulpicie." -ForegroundColor Green
+Write-Host "Przypiecie: uruchom StudyFlow, kliknij prawym jego ikone na pasku zadan -> Przypnij do paska zadan."
 Write-Host "Silnik transkrypcji (WhisperX) zainstalujesz w aplikacji: Ustawienia -> Silnik transkrypcji."

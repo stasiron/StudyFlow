@@ -19,7 +19,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from . import materials, schedule
 from .config import PACKAGE_DIR
-from .store import EVENT_KINDS, LEGACY_FORMS, SUBJECTS_DIR, Store, get_store
+from .store import EVENT_KINDS, LEGACY_FORMS, SUBJECTS_DIR, Store, get_store, parse_semester_code
 
 log = logging.getLogger("studyflow.site")
 
@@ -203,6 +203,11 @@ def class_data(store: Store, data: dict, sid: str, kind: str) -> dict[str, Any]:
     }
 
 
+def _sem_order(code: str) -> int:
+    p = parse_semester_code(code)
+    return p[1] * 2 + (p[0] == "L") if p else -1
+
+
 def rebuild(store: Store | None = None) -> None:
     with _lock:
         store = store or get_store()
@@ -221,9 +226,18 @@ def rebuild(store: Store | None = None) -> None:
         ]
         upcoming = [e for e in upcoming if e.get("subject") in subj_by_id]
 
+        cur_code = data["semester"].get("code", "")
+
+        def subject_plan(s: dict) -> list[dict]:
+            """Plan przedmiotu z jego semestru: aktywny — bieżący, w archiwum — ten, po którym trafił do archiwum."""
+            want = {s["archived"]} if s.get("archived") else {"", cur_code}
+            return [e for e in data["schedule"] if e.get("subject") == s["id"] and (e.get("semester") or "") in want]
+
         tiles = []
+        archived: dict[str, list[dict]] = {}
         recent: list[dict] = []
         for s in subjects:
+            s_plan = subject_plan(s)
             kinds = []
             for k in [f["id"] for f in s.get("forms") or []]:
                 folder = store.class_dir(s["id"], k)
@@ -243,20 +257,26 @@ def rebuild(store: Store | None = None) -> None:
                 _write(store.class_dir(s["id"], k) / "index.html", "class.html",
                        subject=s, kind=k, cd=cd, root="../../../",
                        events=[e for e in data["events"] if e.get("subject") == s["id"]],
-                       plan=[e for e in data["schedule"] if e.get("subject") == s["id"] and e["kind"] == k],
+                       plan=[e for e in s_plan if e["kind"] == k],
                        weekdays=WEEKDAYS)
             s_events = sorted((e for e in data["events"] if e.get("subject") == s["id"]),
                               key=lambda e: (e["date"], e.get("time", "")))
             _write(store.subject_dir(s["id"]) / "index.html", "subject.html",
                    subject=s, kinds=kinds, events=s_events, today=today.isoformat(), root="../../",
-                   plan=sorted((e for e in data["schedule"] if e.get("subject") == s["id"]),
-                               key=lambda e: (e["weekday"], e["start"])), weekdays=WEEKDAYS)
-            tiles.append({"subject": s, "kinds": kinds,
-                          "next_event": next((e for e in upcoming if e.get("subject") == s["id"]), None)})
+                   plan=sorted(s_plan, key=lambda e: (e["weekday"], e["start"])), weekdays=WEEKDAYS)
+            tile = {"subject": s, "kinds": kinds,
+                    "next_event": next((e for e in upcoming if e.get("subject") == s["id"]), None)}
+            if s.get("archived"):
+                archived.setdefault(s["archived"], []).append(tile)
+            else:
+                tiles.append(tile)
+        sem_names = {x.get("code"): x.get("name") or x.get("code") for x in data.get("semesters", [])}
+        archive = [{"code": c, "name": sem_names.get(c, c), "tiles": t}
+                   for c, t in sorted(archived.items(), key=lambda kv: _sem_order(kv[0]), reverse=True)]
 
         recent.sort(key=lambda x: x["mtime"], reverse=True)
         _write(store.root / "index.html", "index.html", tiles=tiles, upcoming=upcoming,
-               today_classes=today_classes, today=today, recent=recent[:12], subj_by_id=subj_by_id,
+               today_classes=today_classes, today=today, recent=recent[:12], subj_by_id=subj_by_id, archive=archive,
                semester=data["semester"], root="", generated=datetime.now())
 
 

@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from .holidays import holiday_name
+from .store import entry_semester
 
 
 def parse_date(s: str | None) -> date | None:
@@ -73,7 +74,7 @@ def entry_happens_on(entry: dict[str, Any], d: date, data: dict[str, Any]) -> bo
     until = parse_date(entry.get("until"))
     if until and d > until:
         return False
-    sem = data.get("semester", {})
+    sem = entry_semester(entry, data)  # stary plan obowiązuje w datach swojego semestru
     s_start, s_end = parse_date(sem.get("start")), parse_date(sem.get("end"))
     if s_start and d < s_start:
         return False
