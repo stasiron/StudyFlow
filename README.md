@@ -64,7 +64,9 @@ W **Ustawieniach → Telefon i Tailnet** wybierasz, co ma się samo włączać p
 - **Strona nauki w Tailnet** — spis treści, przedmioty, lekcje i materiały pod adresem
   `https://<komputer>.<tailnet>.ts.net:8443/` (kolejne projekty: 8444, 8445…), tylko na Twoich urządzeniach
   w sieci Tailscale, nie w internecie. Linki do konkretnego przedmiotu: przycisk **„Na telefon”** w jego zakładce.
-  Działa, dopóki okno projektu jest otwarte. Pliki wewnętrzne (`studyflow.json`, `.studyflow`, `.claude`) nie są udostępniane.
+  Działa, dopóki okno projektu jest otwarte. Bez wchodzenia w Ustawienia: kafelek **„Strona w Tailnet”** na dole
+  paska bocznego pokazuje stan (działa / wyłączona / błąd), włącza stronę jednym kliknięciem, a gdy działa —
+  **przeładowuje** ją (zdejmuje adres i stawia od nowa) i kopiuje link. Pliki wewnętrzne (`studyflow.json`, `.studyflow`, `.claude`) nie są udostępniane.
   Jeśli Tailscale prosi o administratora: masz ręcznie udostępniony folder (`tailscale serve <folder>`) —
   usuń go raz poleceniem `tailscale serve reset` w PowerShell uruchomionym jako administrator.
 

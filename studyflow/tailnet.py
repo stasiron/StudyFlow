@@ -245,3 +245,21 @@ def start_async(root: Path, pid: str) -> None:
     with _lock:
         _state["busy"] = True
     threading.Thread(target=start, args=(root, pid), name="tailnet-start", daemon=True).start()
+
+
+def restart(root: Path, pid: str) -> dict:
+    """Przeładowanie: zdejmuje adres i lokalny serwer, potem włącza wszystko od nowa."""
+    with _lock:
+        _state["reloading"] = True
+    try:
+        stop()
+        return start(root, pid)
+    finally:
+        with _lock:
+            _state["reloading"] = False
+
+
+def restart_async(root: Path, pid: str) -> None:
+    with _lock:
+        _state.update(busy=True, reloading=bool(_state.get("active")))
+    threading.Thread(target=restart, args=(root, pid), name="tailnet-restart", daemon=True).start()

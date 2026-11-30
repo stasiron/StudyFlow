@@ -51,6 +51,19 @@ svg.i { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none;
 .nav a.on svg.i { color: var(--accent); }
 .nav .count { margin-left: auto; background: var(--warn); color: #fff; font-size: 11.5px; font-weight: 650; border-radius: 999px; padding: 0 7px; line-height: 19px; }
 .side-fill { flex: 1; min-height: 16px; }
+/* strona w Tailnet — status + włącz/przeładuj */
+.ts { display: flex; align-items: center; gap: 9px; padding: 8px 6px 8px 10px; margin-top: 8px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); box-shadow: var(--shadow-sm); }
+.ts:empty { display: none; }
+.ts-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
+.ts[data-st="on"] .ts-dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.ts[data-st="busy"] .ts-dot { background: var(--accent); }
+.ts[data-st="err"] .ts-dot { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
+.ts-txt { min-width: 0; flex: 1; }
+.ts-t { font-weight: 600; font-size: 13px; }
+.ts-s { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ts[data-st="err"] .ts-s { color: var(--bad); }
+.ts-btn { flex: none; }
+.ts-btn:disabled { opacity: 1; cursor: default; }
 .nav-bottom { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
 
 .main { overflow-y: auto; min-width: 0; scroll-behavior: smooth; }
@@ -66,7 +79,7 @@ h2.sec .more { margin-left: auto; text-transform: none; letter-spacing: 0; font-
 .cols { display: grid; gap: 28px; grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr); align-items: start; }
 .cols-2 { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
 @media (max-width: 1180px) { .cols { grid-template-columns: 1fr; } }
-@media (max-width: 820px) { .app { grid-template-columns: 72px 1fr; } .brand span, .nav a > span, .activity { display: none; } .page { padding: 24px 18px 60px; } .cols-2 { grid-template-columns: 1fr; } }
+@media (max-width: 820px) { .app { grid-template-columns: 72px 1fr; } .brand span, .nav a > span, .activity, .ts-txt { display: none; } .ts { flex-direction: column; padding: 6px 0; gap: 4px; } .page { padding: 24px 18px 60px; } .cols-2 { grid-template-columns: 1fr; } }
 
 /* ---------- karty ---------- */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 18px 20px; box-shadow: var(--shadow-sm); min-width: 0; }
@@ -355,6 +368,16 @@ pre.log { background: var(--surface-2); border: 1px solid var(--line); border-ra
 
 /* okienko „Co to jest?” */
 .plan-dlg { display: flex; flex-direction: column; gap: 16px; }
+/* wybór godziny: pole + lista co 15 min (lista „fixed”, żeby okno dialogowe jej nie przycinało) */
+.tp { position: relative; display: flex; }
+.tp-in { width: 100%; cursor: pointer; font-variant-numeric: tabular-nums; }
+.tp-in:focus { cursor: text; }
+.tp-list { position: fixed; z-index: 60; overflow-y: auto; overscroll-behavior: contain; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-lg); padding: 6px 0; font-size: 14px; font-weight: 400; }
+.tp-opt { padding: 7px 14px; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tp-opt span { color: var(--muted); }
+.tp-opt:hover, .tp-opt.act { background: var(--line-2); }
+.tp-opt.on { color: var(--accent); font-weight: 650; }
+.tp-opt.on.act, .tp-opt.on:hover { background: var(--accent-soft); }
 .plan-dlg .form { gap: 12px 14px; }
 .seg.wrap { flex-wrap: wrap; }
 .plan-hint { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 18px; }

@@ -693,6 +693,15 @@ def tailnet_start():
     return tailnet.state()
 
 
+@app.post("/api/tailnet/restart")
+def tailnet_restart():
+    proj = active_project()
+    if not proj:
+        raise HTTPException(400, "Najpierw otwórz projekt")
+    tailnet.restart_async(get_store().root, proj["id"])
+    return tailnet.state()
+
+
 @app.post("/api/tailnet/stop")
 def tailnet_stop():
     return tailnet.stop()

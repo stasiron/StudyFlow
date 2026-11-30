@@ -60,6 +60,115 @@ async function loadWeek(start) {
   try { weekCache[start] = { sig, data: await api(`/api/week?start=${start}`) }; return true; } catch { return false; }
 }
 
+// ---------------------------------------------------------------- wybór godziny (jak w Kalendarzu Google)
+// Pole, w które można wpisać godzinę („9”, „930”, „9:30”, „14.15”), a po kliknięciu lista co 15 min.
+// Lista „Do” zaczyna się po godzinie „Od” i podaje czas trwania: 11:30 (1,5 godz.).
+const TP_STEP = 15;
+function parseTime(s) {
+  s = (s || "").trim().toLowerCase().replace(/\s+/g, "").replace(/(godz\.?|h)$/, "");
+  if (!s) return "";
+  const m = s.match(/^(\d{1,2})(?:[:.,h](\d{1,2}))?$/) || s.match(/^(\d{1,2})(\d{2})$/);
+  if (!m) return null;
+  const hh = Number(m[1]), mm = m[2] ? Number(m[2].length === 1 ? m[2] + "0" : m[2]) : 0;
+  return hh > 23 || mm > 59 ? null : hm(hh * 60 + mm);
+}
+function durText(min) {
+  if (min < 60) return `${min} min`;
+  const hrs = Math.round(min / 60 * 100) / 100;
+  return `${String(hrs).replace(".", ",")} godz.`;
+}
+// o: { value, optional, from: () => "HH:MM" (dla pola „Do”), onchange(v) }
+function timePick(o) {
+  let cur = o.value || "";
+  const inp = h("input", { class: "tp-in", value: cur, placeholder: o.optional ? "bez godziny" : "np. 10:15", autocomplete: "off", spellcheck: "false",
+    role: "combobox", "aria-expanded": "false", "aria-autocomplete": "list" });
+  const list = h("div", { class: "tp-list", role: "listbox", hidden: true, onmousedown: (e) => e.preventDefault() });
+  const wrap = h("div", { class: "tp" }, inp, list);
+  let opts = [], act = -1;
+
+  const fromMin = () => { const f = o.from && o.from(); return f ? toMin(f) : null; };
+  const build = () => {
+    const from = fromMin();
+    opts = o.optional ? [{ v: "", label: "bez godziny" }] : [];
+    for (let m = from != null ? from + TP_STEP : 0; m < 24 * 60; m += TP_STEP) opts.push({ v: hm(m), dur: from != null ? m - from : null });
+    list.replaceChildren(...opts.map((x) => h("div", { class: "tp-opt" + (x.v === cur ? " on" : ""), role: "option", "aria-selected": x.v === cur ? "true" : "false",
+      onclick: (e) => { e.preventDefault(); e.stopPropagation(); pick(x.v); } },
+    x.v || x.label, x.dur != null ? h("span", {}, ` (${durText(x.dur)})`) : null)));
+  };
+  const nearest = (v) => {
+    if (!v) return Math.max(0, opts.findIndex((x) => x.v === "08:00"));
+    const t = toMin(v);
+    const i = opts.findIndex((x) => x.v && toMin(x.v) >= t);
+    return i < 0 ? opts.length - 1 : i;
+  };
+  const highlight = (i, scroll) => {
+    act = Math.max(0, Math.min(opts.length - 1, i));
+    list.querySelectorAll(".tp-opt").forEach((el, j) => el.classList.toggle("act", j === act));
+    const el = list.children[act];
+    if (el && scroll) list.scrollTop = el.offsetTop - list.clientHeight / 2 + el.offsetHeight / 2;
+    else if (el) el.scrollIntoView({ block: "nearest" });
+  };
+  const place = () => {
+    const r = inp.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - 12;
+    list.style.left = r.left + "px";
+    list.style.minWidth = Math.max(r.width, 150) + "px";
+    if (below >= 180 || below >= r.top) { list.style.top = r.bottom + 4 + "px"; list.style.bottom = ""; list.style.maxHeight = Math.min(260, below) + "px"; }
+    else { list.style.top = ""; list.style.bottom = window.innerHeight - r.top + 4 + "px"; list.style.maxHeight = Math.min(260, r.top - 12) + "px"; }
+  };
+  const onScroll = (e) => { if (e.target !== list) close(); };
+  function open() {
+    if (!list.hidden) return;
+    build(); place(); list.hidden = false; inp.setAttribute("aria-expanded", "true");
+    highlight(nearest(cur), true);
+    document.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
+  }
+  function close() {
+    if (list.hidden) return;
+    list.hidden = true; act = -1; inp.setAttribute("aria-expanded", "false");
+    document.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", close);
+  }
+  function set(v) {
+    inp.value = v;
+    if (v === cur) return;
+    cur = v; o.onchange && o.onchange(v);
+  }
+  function pick(v) { set(v); close(); inp.select(); }
+  function commit() {
+    const p = parseTime(inp.value);
+    if (p === null || (p === "" && !o.optional)) {
+      if (inp.value.trim()) toast("Nie rozumiem tej godziny — wpisz np. 9:30 albo 1415");
+      inp.value = cur; return;
+    }
+    set(p);
+  }
+  inp.addEventListener("focus", () => { open(); setTimeout(() => inp.select(), 0); });
+  inp.addEventListener("click", open);
+  inp.addEventListener("blur", () => { commit(); close(); });
+  inp.addEventListener("input", () => {
+    open();
+    const p = parseTime(inp.value);
+    if (p) { const i = opts.findIndex((x) => x.v === p); highlight(i >= 0 ? i : nearest(p), true); }
+  });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (list.hidden) { open(); return; }
+      highlight(act + (e.key === "ArrowDown" ? 1 : -1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const typed = parseTime(inp.value);
+      if (!list.hidden && act >= 0 && (typed === null || typed === cur || typed === opts[act].v)) pick(opts[act].v); else { commit(); close(); }
+    } else if (e.key === "Escape" && !list.hidden) {
+      e.preventDefault(); e.stopPropagation(); inp.value = cur; close();
+    } else if (e.key === "Tab") { commit(); close(); }
+  });
+  wrap.setValue = (v) => { cur = v || ""; inp.value = cur; };
+  return wrap;
+}
+
 // ---------------------------------------------------------------- siatka tygodnia
 // opts: { subject, kind, compact }
 function weekGrid(opts = {}) {
@@ -267,12 +376,18 @@ function planDialog(o = {}) {
         field("Powtarzanie", sel("_repeat", opts, st.repeat, { onchange: (e) => { st.repeat = e.target.value; draw(); } })),
         extra.length ? h("div", { class: "form" }, extra) : null, sum);
     }
-    // 4. kiedy i gdzie
+    // 4. kiedy i gdzie — zmiana „Od” przesuwa „Do” o ten sam czas trwania (jak w Kalendarzu Google)
+    const endPick = timePick({ value: st.end, optional: !isClass, from: () => st.start, onchange: (v) => (st.end = v) });
+    const startPick = timePick({ value: st.start, optional: !isClass, onchange: (v) => {
+      const dur = st.start && st.end && toMin(st.end) > toMin(st.start) ? toMin(st.end) - toMin(st.start) : 90;
+      st.start = v;
+      if (v && (isClass || st.end)) { st.end = hm(Math.min(24 * 60 - 1, toMin(v) + dur)); endPick.setValue(st.end); }
+    } });
     const when = h("div", { class: "form", style: "grid-template-columns: 1.3fr 1fr 1fr" },
       st.repeat === "dates" && isClass ? null : field(isClass && !["once", "every_n", "monthly"].includes(st.repeat) ? "Dzień (wyznacza dzień tygodnia)" : "Dzień",
         h("input", { type: "date", value: st.date, required: true, onchange: (e) => { if (e.target.value) { st.date = e.target.value; draw(); } } })),
-      field(isClass ? "Od" : "Od (opcjonalnie)", h("input", { type: "time", value: st.start, required: isClass, oninput: (e) => (st.start = e.target.value) })),
-      field(isClass ? "Do" : "Do (opcjonalnie)", h("input", { type: "time", value: st.end, required: isClass, oninput: (e) => (st.end = e.target.value) })));
+      h("div", { class: "field" }, isClass ? "Od" : "Od (opcjonalnie)", startPick),
+      h("div", { class: "field" }, isClass ? "Do" : "Do (opcjonalnie)", endPick));
     const where = h("div", { class: "form" },
       isClass ? null : field("Tytuł (opcjonalnie)", h("input", { value: st.title, placeholder: "np. Kolokwium 1 — kinematyka", oninput: (e) => (st.title = e.target.value) }), "wide"),
       field("Sala (opcjonalnie)", h("input", { value: st.room, oninput: (e) => (st.room = e.target.value) })),
@@ -308,6 +423,7 @@ function planDialog(o = {}) {
     try {
       if (st.type === "class") {
         if (!st.start || !st.end) { toast("Podaj godziny od–do"); return; }
+        if (toMin(st.end) <= toMin(st.start)) { toast("Godzina „Do” musi być późniejsza niż „Od”"); return; }
         let kind = st.kind;
         if (s && st.newForm.trim()) kind = (await addForm(s.id, st.newForm.trim())).id;
         if (s && !subjForms(s.id).some((f) => f.id === kind)) kind = DEFAULT_FORM;

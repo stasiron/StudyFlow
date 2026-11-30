@@ -922,6 +922,38 @@ function renderActivity() {
   }));
 }
 
+// ================================================================= PASEK BOCZNY: strona w Tailnet
+// jeden przycisk: włącza stronę albo przeładowuje (zdejmuje adres i lokalny serwer, potem stawia od nowa)
+async function tailnetReload() {
+  const t = S.tailnet || {};
+  if (t.busy) return;
+  S.tailnet = { ...t, busy: true, reloading: !!t.active, error: "" }; renderTailnet();
+  try { await api("/api/tailnet/restart", "POST"); } catch { /* komunikat pokazał api() */ }
+  refresh();
+}
+function renderTailnet() {
+  const box = document.getElementById("tailnet-box");
+  if (!box || !S.project) return;
+  const t = S.tailnet || {};
+  const st = t.busy ? "busy" : t.active ? "on" : t.error ? "err" : "off";
+  const sub = {
+    busy: h("span", {}, t.reloading ? "Przeładowuję…" : "Włączam…"),
+    on: h("span", {}, "Działa · ", h("a", { href: "#", title: t.url, onclick: (e) => { e.preventDefault(); copyText(t.url); } }, "kopiuj link")),
+    err: h("span", {}, "Błąd · ", h("a", { href: "#ustawienia", title: t.error }, "szczegóły")),
+    off: h("span", {}, "Wyłączona"),
+  }[st];
+  const label = st === "on" ? "Przeładuj stronę w Tailnet" : "Włącz stronę w Tailnet";
+  const sig = JSON.stringify([st, t.url, t.error, !!t.reloading]);
+  if (box.dataset.sig === sig) return; // bez podmiany przycisku co 2 s (kliknięcie nie ginie)
+  box.dataset.sig = sig;
+  box.dataset.st = st;
+  box.replaceChildren(
+    h("span", { class: "ts-dot" }),
+    h("div", { class: "ts-txt" }, h("div", { class: "ts-t" }, "Strona w Tailnet"), h("div", { class: "ts-s" }, sub)),
+    h("button", { type: "button", class: "btn ghost icon sm ts-btn", title: label, "aria-label": label, disabled: st === "busy", onclick: tailnetReload },
+      icon(st === "busy" ? "loader" : st === "on" ? "refresh" : "play", st === "busy" ? "spin" : "")));
+}
+
 // ================================================================= RENDER + PĘTLA
 const VIEWS = { dzis: viewToday, przedmioty: viewSubjects, przedmiot: viewSubject, nagrania: viewRecordings, plan: viewPlan, ustawienia: viewSettings, czytaj: viewReader };
 function parseRoute() {
@@ -943,6 +975,7 @@ function render(force) {
   const badge = document.getElementById("count-unassigned");
   badge.hidden = !un; badge.textContent = un;
   renderActivity();
+  renderTailnet();
   if (S.project) {
     document.getElementById("proj-name").textContent = S.project.name;
     document.getElementById("proj-dot").style.background = S.project.color;
