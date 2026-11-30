@@ -2,7 +2,7 @@
 {% block title %}Nauka{% endblock %}
 {% block body %}
 <header class="page-head">
-  <div class="kicker">StudyFlow{% if semester.name %} · {{ semester.name }}{% endif %}</div>
+  <div class="kicker">StudyFlow{% if semester_name %} · {{ semester_name }}{% endif %}</div>
   <h1>Nauka</h1>
   <p class="subtitle">{{ today|pl_date|capitalize }}</p>
 </header>

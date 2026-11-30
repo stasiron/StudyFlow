@@ -13,11 +13,18 @@ def test_next_code_and_suggestion():
     assert store.next_semester_code("l1") == "Z2"
     assert store.next_semester_code("") == "Z1"
     z = store.suggest_semester("Z1", today=date(2026, 11, 30))
-    assert (z["start"], z["end"]) == ("2026-10-01", "2027-02-15") and z["name"] == "Z1 · semestr zimowy 2026/27"
+    assert (z["start"], z["end"]) == ("2026-10-01", "2027-02-15")
     l1 = store.suggest_semester("L1", today=date(2026, 11, 30))
-    assert l1["start"] == "2027-02-16" and "letni 2026/27" in l1["name"]
+    assert (l1["start"], l1["end"]) == ("2027-02-16", "2027-06-30")
     assert store.suggest_semester("L1", after=z["end"])["start"] == "2027-02-16"
     assert store.suggest_semester("Z2", after="2027-06-30")["start"] == "2027-10-01"
+
+
+def test_semester_label():
+    assert store.semester_label({"code": "L2", "name": ""}) == "L2 · semestr letni"
+    assert store.semester_label({"code": "Z1", "name": "Erasmus"}) == "Z1 · Erasmus"
+    assert store.semester_label({"code": "Z1", "name": "Z1 · zima"}) == "Z1 · zima"
+    assert store.semester_label({"code": "", "name": "Stara nazwa"}) == "Stara nazwa"
 
 
 def _data(*entries, cur=None, hist=()):
@@ -77,7 +84,8 @@ def project(env, monkeypatch):  # noqa: F811
 def test_end_semester(project):
     A, calls = project
     st = store.get_store()
-    assert st.snapshot()["semester"]["name"] == "Z1 · semestr zimowy 2026/27"  # nazwa sama z kodu
+    assert st.snapshot()["semester"]["name"] == ""                     # nazwa jest nieobowiązkowa
+    assert store.semester_label(st.snapshot()["semester"]) == "Z1 · semestr zimowy"
     nxt = A.semester_next()
     assert nxt["code"] == "L1" and nxt["start"] == "2027-02-16"
     kolo = next(e for e in st.snapshot()["schedule"] if not e["subject"])

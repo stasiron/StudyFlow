@@ -19,7 +19,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from . import materials, schedule
 from .config import PACKAGE_DIR
-from .store import EVENT_KINDS, LEGACY_FORMS, SUBJECTS_DIR, Store, get_store, parse_semester_code
+from .store import EVENT_KINDS, LEGACY_FORMS, SUBJECTS_DIR, Store, get_store, parse_semester_code, semester_label
 
 log = logging.getLogger("studyflow.site")
 
@@ -270,14 +270,14 @@ def rebuild(store: Store | None = None) -> None:
                 archived.setdefault(s["archived"], []).append(tile)
             else:
                 tiles.append(tile)
-        sem_names = {x.get("code"): x.get("name") or x.get("code") for x in data.get("semesters", [])}
+        sem_names = {x.get("code"): semester_label(x) for x in data.get("semesters", [])}
         archive = [{"code": c, "name": sem_names.get(c, c), "tiles": t}
                    for c, t in sorted(archived.items(), key=lambda kv: _sem_order(kv[0]), reverse=True)]
 
         recent.sort(key=lambda x: x["mtime"], reverse=True)
         _write(store.root / "index.html", "index.html", tiles=tiles, upcoming=upcoming,
                today_classes=today_classes, today=today, recent=recent[:12], subj_by_id=subj_by_id, archive=archive,
-               semester=data["semester"], root="", generated=datetime.now())
+               semester_name=semester_label(data["semester"]), root="", generated=datetime.now())
 
 
 def _write(path: Path, template: str, **ctx) -> None:

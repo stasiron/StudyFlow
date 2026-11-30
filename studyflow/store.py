@@ -142,7 +142,7 @@ def next_semester_code(code: str) -> str:
 
 
 def suggest_semester(code: str, today: date | None = None, after: str = "") -> dict[str, str]:
-    """Propozycja nazwy i dat semestru (do poprawienia przez użytkownika).
+    """Propozycja dat semestru (do poprawienia przez użytkownika).
 
     Zimowy: 1 października – 15 lutego, letni: 16 lutego – 30 czerwca. `after` = koniec poprzedniego
     semestru (ISO) — nowy zaczyna się po nim; bez tego rok akademicki wynika z dzisiejszej daty."""
@@ -161,8 +161,15 @@ def suggest_semester(code: str, today: date | None = None, after: str = "") -> d
         ref = today or date.today()
         year = next(y for y in range(ref.year - 2, ref.year + 3) if bounds(y)[1] >= ref)
     start, end = bounds(year)
-    return {"code": code, "name": f"{code} · semestr {SEMESTER_KINDS[kind]} {year}/{str(year + 1)[-2:]}",
-            "start": start.isoformat(), "end": end.isoformat()}
+    return {"code": code, "start": start.isoformat(), "end": end.isoformat()}
+
+
+def semester_label(sem: dict[str, Any]) -> str:
+    """„Z1 · semestr zimowy” albo „Z1 · <własna nazwa>” — nazwa jest nieobowiązkowa."""
+    code, name = sem.get("code") or "", (sem.get("name") or "").strip()
+    if not code or name.startswith(code):
+        return name or code
+    return f"{code} · {name or 'semestr ' + SEMESTER_KINDS[code[0]]}"
 
 
 def semester_by_code(data: dict[str, Any], code: str) -> dict[str, Any] | None:
@@ -175,10 +182,6 @@ def semester_by_code(data: dict[str, Any], code: str) -> dict[str, Any] | None:
 def entry_semester(entry: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
     """Semestr, w którym obowiązuje wpis planu (jego daty ograniczają zajęcia co tydzień)."""
     return semester_by_code(data, entry.get("semester") or "") or data.get("semester") or {}
-
-
-def active_subjects(data: dict[str, Any]) -> list[dict[str, Any]]:
-    return [s for s in data.get("subjects", []) if not s.get("archived")]
 
 
 def initial_data(semester: dict[str, str]) -> dict[str, Any]:

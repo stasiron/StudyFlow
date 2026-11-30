@@ -5,6 +5,18 @@ robi transkrypcję WhisperX (trudna akustyka, akcenty, podział na mówców) →
 krótkie lekcje z quizami, ściągi i słowniczek → wszystko na jednej stronie: **Nauka → przedmiot →
 forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Rozmowy z Claude działają też z telefonu.
 
+**Pomoc w aplikacji:** przy sekcjach w Ustawieniach jest przycisk **?** — otwiera poradnik krok po kroku
+ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włączenie Claude).
+
+## Co nowego w 0.5.0
+
+- **Semestry** (Z1 → L1 → Z2…): *Zakończ semestr* przenosi wybrane przedmioty dalej, resztę odkłada do archiwum;
+  stary plan zostaje w historii.
+- StudyFlow jest **prawdziwą aplikacją Windows**: menu Start, przypinanie do paska zadań, lista projektów pod
+  prawym przyciskiem, wpis w *Ustawienia → Aplikacje* z odinstalowaniem.
+- **Poradniki „?”** ze zrzutami ekranu przy instalacji Whispera i Claude; wyraźna informacja, gdy brakuje modelu mowy.
+- Zajęcia nachodzące na siebie stoją w planie obok siebie zamiast się zasłaniać.
+
 ## Instalacja (Windows)
 
 1. Pobierz i rozpakuj StudyFlow (albo `git clone`).
@@ -21,9 +33,17 @@ forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Rozmowy z 
    | `large-v3-turbo` | prawie tak dobrze, kilka razy szybciej |
    | `medium` / `small` | komputer bez karty NVIDIA |
 
-5. (Opcjonalnie) **Podział na mówców** — wymaga darmowego tokenu Hugging Face; instrukcja krok po kroku jest w Ustawieniach.
-6. Do lekcji i rozmów: **[Claude Code](https://claude.com/claude-code)** zalogowany Twoim kontem Claude (subskrypcja).
-   StudyFlow używa tylko oficjalnego polecenia `claude` — każdy korzysta z własnego konta.
+   Bez pobranego modelu nagrania nie zamienią się w tekst — karta pokaże wtedy „Brak modelu” i przycisk **Pobierz model**.
+   Krok po kroku (z podziałem na mówców i rozwiązywaniem problemów): **[docs/MODELE_WHISPER.md](docs/MODELE_WHISPER.md)**.
+5. (Opcjonalnie) **Podział na mówców** — wymaga darmowego tokenu Hugging Face; poradnik: przycisk **?** przy
+   *Ustawienia → Kto mówi*.
+6. Do lekcji i rozmów: **[Claude Code](https://claude.com/claude-code)** zalogowany Twoim kontem Claude — potrzebna
+   płatna subskrypcja (Pro, Max, Team lub Enterprise). Instalacja to jedno polecenie w PowerShell:
+   ```powershell
+   irm https://claude.ai/install.ps1 | iex
+   ```
+   potem w nowym oknie PowerShell `claude` (logowanie w przeglądarce). Poradnik ze zrzutami: przycisk **?** przy
+   *Ustawienia → Claude*. StudyFlow używa tylko oficjalnego polecenia `claude` — każdy korzysta z własnego konta.
 
 ## Codzienne użycie
 
@@ -46,11 +66,11 @@ forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Rozmowy z 
    w programie systemowym. Claude czyta je przy robieniu lekcji (z .pptx/.docx/.xlsx StudyFlow sam wyciąga
    tekst do `materialy/.tekst`; starych .ppt/.doc nie przeczyta — zapisz je jako PDF). Lekcje można też
    zrobić z samych materiałów, bez nagrania.
-5. **Nauka**:
-   - **„Claude: lekcje”** — Claude w tle robi lekcje z nowych transkrypcji;
-   - **„Nauka”** — otwiera rozmowę z Claude w folderze zajęć (z włączonym Remote Control — ta sama rozmowa
-     jest w aplikacji Claude na telefonie). Kilka rozmów naraz = kilka kliknięć;
-   - **„📱 Remote z telefonem”** — serwer Remote Control dla całego folderu nauki: z telefonu zaczynasz
+5. **Nauka** (na stronie przedmiotu):
+   - **„Zrób lekcje”** — Claude w tle robi lekcje z nowych transkrypcji i materiałów;
+   - **„Rozmowa z Claude”** — otwiera rozmowę z Claude w folderze zajęć (z włączonym Remote Control — ta sama
+     rozmowa jest w aplikacji Claude na telefonie). Kilka rozmów naraz = kilka kliknięć;
+   - **Telefon** (pasek boczny) — serwer Remote Control dla całego folderu nauki: z telefonu zaczynasz
      dowolnie wiele nowych rozmów. Komputer musi być włączony, a okno konsoli otwarte.
 6. **Strona nauki** (przycisk u góry) — wszystko podlinkowane: dziś, terminy, przedmioty, lekcje wg dat.
    To zwykłe pliki HTML w folderze danych — działają też po otwarciu z dysku.
@@ -80,6 +100,17 @@ Transkrypcja nagrań działa lokalnie (WhisperX) i z Claude nie korzysta.
 Każdy projekt to niezależny folder nauki — własny plan, przedmioty, nagrania, lekcje i ustawienia języka.
 Np. osobny projekt na kierunek albo dla innej osoby na tym samym komputerze. Kolejne semestry są w tym samym projekcie.
 
+- Skrót **StudyFlow** otwiera listę projektów: *Nowy projekt*, *Otwórz istniejący folder…*.
+- Każdy projekt działa we **własnym oknie** — możesz mieć otwartych kilka naraz.
+- Menu ⋯ przy projekcie → **Skrót na pulpicie** — skrót, który od razu otwiera ten projekt.
+- **Pasek zadań**: prawy klik na ikonie StudyFlow → *Przypnij do paska zadań*. Przypięta ikona uruchamia StudyFlow,
+  a jej prawy klik pokazuje listę **Projekty** — otwiera wybrany projekt od razu. Wszystkie okna StudyFlow mają jedną
+  ikonę (AppUserModelID `StudyFlow.App`, ten sam w skrócie w menu Start). Ponowne uruchomienie StudyFlow pokazuje
+  już otwarte okno zamiast otwierać drugie. Brakujący skrót w menu Start i wpis w Aplikacjach StudyFlow odtwarza
+  sam przy starcie (`python -m studyflow --install` robi to ręcznie, `--uninstall` usuwa).
+- W oknie projektu przycisk **Zmień** (pasek boczny, u góry) otwiera listę projektów.
+- Transkrypcje z kilku projektów i tak idą po kolei (jedna karta graficzna).
+
 ### Semestry
 
 - Semestr ma kod: **Z** (zimowy) albo **L** (letni) i rok studiów — Z1 → L1 → Z2 → L2… Nowy projekt pyta,
@@ -91,17 +122,6 @@ Np. osobny projekt na kierunek albo dla innej osoby na tym samym komputerze. Kol
   semestru same trafiają do właściwego przedmiotu.
 - Przedmioty w archiwum znikają z list, ale ich lekcje, materiały i nagrania zostają — **Przedmioty → Archiwum**
   (z przyciskiem *Przywróć*). Przedmiot można też odłożyć do archiwum ręcznie w jego ustawieniach.
-
-- Skrót **StudyFlow** otwiera listę projektów: *Nowy projekt*, *Otwórz istniejący folder…*.
-- Każdy projekt działa we **własnym oknie** — możesz mieć otwartych kilka naraz.
-- Menu ⋯ przy projekcie → **Skrót na pulpicie** — skrót, który od razu otwiera ten projekt.
-- **Pasek zadań**: prawy klik na ikonie StudyFlow → *Przypnij do paska zadań*. Przypięta ikona uruchamia StudyFlow,
-  a jej prawy klik pokazuje listę **Projekty** — otwiera wybrany projekt od razu. Wszystkie okna StudyFlow mają jedną
-  ikonę (AppUserModelID `StudyFlow.App`, ten sam w skrócie w menu Start). Ponowne uruchomienie StudyFlow pokazuje
-  już otwarte okno zamiast otwierać drugie. Brakujący skrót w menu Start i wpis w Aplikacjach StudyFlow odtwarza
-  sam przy starcie (`python -m studyflow --install` robi to ręcznie, `--uninstall` usuwa).
-- W oknie projektu przycisk **Zmień** (pasek boczny, u góry) otwiera listę projektów.
-- Transkrypcje z kilku projektów i tak idą po kolei (jedna karta graficzna).
 
 ## Kopie zapasowe i aktualizacje
 
@@ -153,8 +173,9 @@ Nauka/
 - Instaluj i uruchamiaj StudyFlow zwykłym dwuklikiem w Eksploratorze. Aplikacje ze Sklepu Microsoft
   (np. Claude dla Windows) zapisują AppData do swojej prywatnej piaskownicy — Python, silnik i ustawienia
   zainstalowane z ich wnętrza nie są widoczne dla skrótu na pulpicie.
-- Dwukrotne kliknięcie skrótu nie uruchamia już dwóch kopii tego samego projektu — druga czeka na okno
-  pierwszej i je pokazuje. (W wersji 0.3.0 kończyło się to błędem „Serwer StudyFlow nie wystartował w 2 minuty”.)
+- Ponowne uruchomienie StudyFlow nie otwiera drugiej kopii tego samego projektu — pokazuje już otwarte okno.
+- Claude „nie znaleziony” zaraz po instalacji: kliknij *Sprawdź ponownie* na karcie Claude (StudyFlow szuka też
+  w `%USERPROFILE%\.local\bin`, więc restart nie jest potrzebny).
 - Szczegóły błędu są w logu: `%LOCALAPPDATA%\StudyFlow\studyflow.log`.
 
 ## Dla programistów
@@ -165,9 +186,10 @@ uv run pytest
 uv run python -m studyflow --no-browser
 ```
 
-- `studyflow/app.py` — API panelu (FastAPI), `static/panel.js` — panel
+- `studyflow/app.py` — API panelu (FastAPI), `static/panel.js` + `static/plan.js` — panel, `static/help/` — zrzuty do poradników „?”
+- `store.py` — dane projektu (`studyflow.json`, migracje, semestry), `winapp.py` — skróty, pasek zadań, wpis w Aplikacjach
 - `schedule.py` — dopasowanie nagrania do planu, `timestamps.py` — godzina nagrania
 - `importer.py` — import i obserwowanie folderów, `jobs.py` — kolejka zadań
 - `engine.py` + `engine_worker.py` — WhisperX w osobnym środowisku (`%LOCALAPPDATA%\StudyFlow\engine`)
 - `claude_tools.py` — `claude -p` (lekcje w tle), `claude --remote-control`, `claude remote-control`
-- `site.py` + `templates/site/` — strona nauki; `resources/skill/studyflow-teach/` — instrukcje lekcji dla zadania w tle (nie są instalowane jako skill: rozmowa z Claude w folderze nauki działa jak w każdym innym folderze, z Twoimi skillami)
+- `site.py` + `templates/site/` — strona nauki; `docs/MODELE_WHISPER.md` — poradnik modeli mowy; `resources/skill/studyflow-teach/` — instrukcje lekcji dla zadania w tle (nie są instalowane jako skill: rozmowa z Claude w folderze nauki działa jak w każdym innym folderze, z Twoimi skillami)

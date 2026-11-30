@@ -176,8 +176,8 @@ def engine_status(refresh: bool = False):
 
 
 @app.get("/api/status/claude")
-def claude_status():
-    return claude_tools.status()
+def claude_status(refresh: bool = False):
+    return claude_tools.status(refresh)
 
 
 # ------------------------------------------------------------------ przedmioty, plan, terminy
@@ -504,8 +504,6 @@ def save_semester(item: dict = Body(...)):
     sem = _clean_semester(item, store.snapshot()["semester"])
     if sem["code"] and any(s.get("code") == sem["code"] for s in store.snapshot()["semesters"]):
         raise HTTPException(400, f"Semestr {sem['code']} jest już zakończony — wybierz inny")
-    if sem["code"] and not sem["name"]:
-        sem["name"] = suggest_semester(sem["code"], today=schedule.parse_date(sem["start"]))["name"]
 
     def fn(d):
         d["semester"] = sem
@@ -550,8 +548,6 @@ def semester_end(item: dict = Body(...)):
         raise HTTPException(400, "Wybierz następny semestr (np. L1)")
     if nxt["code"] == old_code or any(s.get("code") == nxt["code"] for s in data["semesters"]):
         raise HTTPException(400, f"Semestr {nxt['code']} już był — wybierz inny")
-    if not nxt["name"]:
-        nxt["name"] = suggest_semester(nxt["code"], after=old.get("end") or "")["name"]
     choice = item.get("subjects") or {}
     carry = set(item.get("carry_entries") or [])
     bk = backup.make_backup(store, "przed-koncem-semestru")

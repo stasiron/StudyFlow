@@ -163,15 +163,6 @@ def add_project(name: str, path: str) -> dict:
     return proj
 
 
-def update_project(pid: str, **changes) -> dict | None:
-    cfg = load_config()
-    proj = cfg.project(pid)
-    if proj:
-        proj.update({k: v for k, v in changes.items() if v is not None})
-        save_config(cfg)
-    return proj
-
-
 def remove_project(pid: str) -> None:
     """Usuwa projekt tylko z listy — pliki zostają na dysku."""
     cfg = load_config()

@@ -115,22 +115,20 @@ const curSchedule = () => S.data.schedule.filter(inCurSem);
 const SEM_KINDS = { Z: "zimowy", L: "letni" };
 const REPEATING = ["weekly", "odd", "even", "every_n", "monthly"];
 const semOrder = (code) => { const m = /^([ZL])(\d+)$/.exec(code || ""); return m ? Number(m[2]) * 2 + (m[1] === "L" ? 1 : 0) : -1; };
+// „Z1 · semestr zimowy” albo „Z1 · <własna nazwa>” (nazwa jest nieobowiązkowa) — jak store.semester_label
 function semLabel(code) {
-  const s = (S.data.semesters || []).find((x) => x.code === code) || (S.data.semester.code === code ? S.data.semester : null);
-  return s && s.name ? (s.name.startsWith(code) ? s.name : `${code} · ${s.name}`) : code;
-}
-function semName(code, start) {
-  const m = /^([ZL])(\d+)$/.exec(code || ""); if (!m) return "";
-  let y = start ? Number(start.slice(0, 4)) : new Date().getFullYear();
-  if (m[1] === "L" || (start && Number(start.slice(5, 7)) < 3)) y -= 1;
-  return `${code} · semestr ${SEM_KINDS[m[1]]} ${y}/${String(y + 1).slice(-2)}`;
+  const s = (S.data.semesters || []).find((x) => x.code === code) || (S.data.semester.code === code ? S.data.semester : { code });
+  const name = (s.name || "").trim();
+  if (!code || name.startsWith(code)) return name || code;
+  return `${code} · ${name || "semestr " + SEM_KINDS[code[0]]}`;
 }
 function semCodeFields(code, prefix = "sem") {
   const m = /^([ZL])(\d+)$/.exec(code || "");
-  return h("div", { class: "row", style: "gap:8px" },
+  return h("div", { class: "sem-code" },
     sel(prefix + "_kind", { "": "—", Z: "zimowy (Z)", L: "letni (L)" }, m ? m[1] : ""),
-    h("input", { type: "number", name: prefix + "_num", min: 1, max: 9, value: m ? m[2] : 1, style: "width:70px", title: "Rok studiów" }));
+    h("input", { type: "number", name: prefix + "_num", min: 1, max: 9, value: m ? m[2] : 1, title: "Rok studiów" }));
 }
+const SEM_NAME_HINT = "opcjonalnie, np. Erasmus";
 const semCodeOf = (d, prefix = "sem") => (d[prefix + "_kind"] ? d[prefix + "_kind"] + Math.max(1, Number(d[prefix + "_num"]) || 1) : "");
 async function restoreSubject(s) {
   await api(`/api/subjects/${s.id}/archive`, "POST", { archived: false }); toast(`„${s.name}” znów jest wśród przedmiotów`); refresh();
@@ -184,6 +182,7 @@ function statusPill(r) {
 const modalEl = () => document.getElementById("modal");
 function modal(...content) {
   const m = modalEl();
+  m.classList.remove("help"); // szerokie okno tylko dla poradnika (helpDialog dokłada klasę sam)
   document.getElementById("modal-body").replaceChildren(...content.flat());
   if (!m.open) m.showModal();
   const first = m.querySelector("input:not([type=hidden]):not([type=checkbox]), textarea, select");
@@ -218,10 +217,10 @@ function viewToday() {
   if (hol) page.append(h("div", { class: "note warn", style: "margin-bottom:24px" }, icon("calendar"), h("div", {}, h("b", {}, `Dziś święto: ${hol.name}. `), "Zajęć z planu dziś nie ma.")));
 
   const left = h("div", {});
-  const classes = S.today_classes;
+  const classes = S.today_classes, hasPlan = curSchedule().length > 0;
   left.append(sec("Dzisiejsze zajęcia", classes.length ? plural(classes.length, "zajęcia", "zajęcia", "zajęć") : null),
-    h("div", { class: "card flush" }, classes.length ? classes.map(classRow) : emptyBox("calendar", curSchedule().length ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
-      curSchedule().length ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft"))));
+    h("div", { class: "card flush" }, classes.length ? classes.map(classRow) : emptyBox("calendar", hasPlan ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
+      hasPlan ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft"))));
   const todos = todoItems();
   left.append(sec("Do zrobienia"), h("div", { class: "card flush" }, todos.length ? todos : emptyBox("check", "Wszystko na bieżąco.")));
 
@@ -583,8 +582,7 @@ async function delRec(r) {
 // ================================================================= PLAN
 function viewPlan() {
   const sem = S.data.semester;
-  const semTitle = [sem.code && !(sem.name || "").startsWith(sem.code) ? sem.code : null, sem.name].filter(Boolean).join(" · ");
-  const page = h("div", { class: "page" }, head("Plan zajęć", semTitle || (sem.start ? `Semestr od ${shortDate(sem.start)}` : "Tydzień zajęć — kliknij w wolne miejsce, żeby dodać zajęcia."),
+  const page = h("div", { class: "page" }, head("Plan zajęć", semLabel(sem.code) || (sem.start ? `Semestr od ${shortDate(sem.start)}` : "Tydzień zajęć — kliknij w wolne miejsce, żeby dodać zajęcia."),
     [weekOffset ? btn("Ten tydzień", () => { weekOffset = 0; render(true); }, "ghost") : null, btn("Dodaj do planu", () => planDialog({}), "primary", "plus")]));
   page.append(h("p", { class: "small muted plan-tip" }, icon("info"), " Kliknij godzinę w tygodniu albo przeciągnij, żeby zaznaczyć dokładny czas — potem wybierz, co to jest."));
   page.append(weekGrid());
@@ -599,16 +597,16 @@ function viewPlan() {
 }
 function semesterCard() {
   const sem = S.data.semester;
-  const f = h("form", { class: "form", style: "grid-template-columns:1fr 1fr", onsubmit: async (e) => { e.preventDefault();
+  const f = h("form", { class: "form sem-form", onsubmit: async (e) => { e.preventDefault();
     const d = formData(f);
     await api("/api/semester", "POST", { code: semCodeOf(d), name: d.name, start: d.start, end: d.end, days_off: S.data.days_off }); toast("Zapisano"); refresh(); } },
     sem.code ? null : h("div", { class: "note wide", style: "padding:10px 12px" }, icon("info"), h("div", {}, "Wybierz, który to semestr (np. Z1 — zimowy, 1. rok). Dzięki temu na koniec semestru przeniesiesz plan dalej.")),
-    field("Semestr", semCodeFields(sem.code)),
-    field("Nazwa", h("input", { name: "name", value: sem.name, placeholder: "np. Z1 · semestr zimowy 2026/27" })),
+    field("Semestr", semCodeFields(sem.code), "wide"),
+    field("Nazwa", h("input", { name: "name", value: sem.name, placeholder: SEM_NAME_HINT }), "wide"),
     field("Początek", h("input", { type: "date", name: "start", value: sem.start })),
     field("Koniec", h("input", { type: "date", name: "end", value: sem.end })),
     h("div", { class: "wide row between" }, h("span", { class: "small faint" }, "Pierwszy tydzień semestru = nieparzysty."), h("button", { class: "btn sm" }, "Zapisz")));
-  const offDate = h("input", { type: "date" }), offNote = h("input", { placeholder: "np. Dzień rektorski", style: "flex:1" });
+  const offDate = h("input", { type: "date" }), offNote = h("input", { placeholder: "np. Dzień rektorski" });
   const holForm = h("form", { "data-autosave": "" }, toggle("polish_holidays", S.data.settings.polish_holidays !== false, "Polskie święta to dni wolne",
     "Np. 1 i 11 listopada, Wigilia, Boże Ciało — wykrywane automatycznie, także w kolejnych latach."));
   holForm.addEventListener("change", async () => { await api("/api/settings", "POST", formData(holForm)); toast("Zapisano"); refresh(); });
@@ -622,7 +620,7 @@ function semesterCard() {
       h("div", { class: "row", style: "margin-bottom:10px" }, S.data.days_off.length ? S.data.days_off.map((d, i) => h("span", { class: "pill" }, `${shortDate(d.date)}${d.note ? " · " + d.note : ""}`,
         h("a", { href: "#", style: "color:inherit", onclick: async (e) => { e.preventDefault();
           await api("/api/semester", "POST", { ...sem, days_off: S.data.days_off.filter((_, j) => j !== i) }); refresh(); } }, "×"))) : h("span", { class: "small faint" }, "brak")),
-      h("div", { class: "row" }, offDate, offNote, btn("Dodaj", async () => { if (!offDate.value) return;
+      h("div", { class: "days-off-add" }, offDate, offNote, btn("Dodaj", async () => { if (!offDate.value) return;
         await api("/api/semester", "POST", { ...sem, days_off: [...S.data.days_off, { date: offDate.value, note: offNote.value }] }); refresh(); }, "sm"))));
 }
 
@@ -649,9 +647,10 @@ function viewSettings() {
     h("div", { class: "wide" }, h("button", { class: "btn primary sm" }, "Zapisz")));
   page.append(section("inbox", "Nagrania", "Skąd StudyFlow bierze nagrania i co z nimi robi.", h("div", { class: "card" }, imp)));
 
-  page.append(section("cpu", "Rozpoznawanie mowy", "Zamienia nagrania na tekst — na Twoim komputerze, nic nie jest wysyłane do internetu.", engineCard()));
-  page.append(section("users", "Kto mówi", "Oddziela wypowiedzi prowadzącego od pytań i komentarzy studentów.", speakersCard()));
-  page.append(section("sparkles", "Claude", "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
+  page.append(section("cpu", ["Rozpoznawanie mowy", helpBtn("whisper")], "Zamienia nagrania na tekst — na Twoim komputerze, nic nie jest wysyłane do internetu.", engineCard()));
+  page.append(section("users", ["Kto mówi", h("button", { class: "help-btn", type: "button", title: "Jak to zrobić? (krok po kroku)",
+    onclick: () => helpDialog("whisper", "diarize") }, "?")], "Oddziela wypowiedzi prowadzącego od pytań i komentarzy studentów.", speakersCard()));
+  page.append(section("sparkles", ["Claude", helpBtn("claude")], "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
   page.append(section("phone", "Telefon i Tailnet", "Co ma się samo włączać przy otwarciu tego projektu. Domyślnie nic — samo otwarcie aplikacji nie zużywa tokenów Claude.", remoteCard()));
 
   page.append(section("calendar", "Semestr", "Na koniec semestru zmienia się plan: część przedmiotów przechodzi dalej, reszta trafia do archiwum.", semesterSettingsCard()));
@@ -688,10 +687,6 @@ async function endSemesterDialog() {
   const subs = activeSubjects(), cur = curSchedule();
   const free = cur.filter((e) => !e.subject && REPEATING.includes(e.repeat));
   const CHOICES = { plan: "Zostaje w planie", keep: "Zostaje bez planu", archive: "Archiwum" };
-  const name = h("input", { name: "n_name", value: nx.name });
-  const start = h("input", { type: "date", name: "n_start", value: nx.start });
-  let nameTouched = false;
-  name.addEventListener("input", () => (nameTouched = true));
   const summary = h("p", { class: "small muted", style: "margin:0" });
   const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
     const d = formData(f), code = semCodeOf(d, "n");
@@ -701,9 +696,9 @@ async function endSemesterDialog() {
     try { r = await api("/api/semester/end", "POST", { next: { code, name: d.n_name, start: d.n_start, end: d.n_end }, subjects, carry_entries: carry }); } catch { return; }
     closeModal(); toast(`Zaczyna się ${r.semester.code}. Do archiwum: ${r.archived}, przeniesione zajęcia: ${r.carried}.`, 6000);
     await refresh(); go("#plan"); } },
-    h("div", { class: "form", style: "grid-template-columns:1fr 1fr" },
-      field("Następny semestr", semCodeFields(nx.code, "n")), field("Nazwa", name),
-      field("Początek", start), field("Koniec", h("input", { type: "date", name: "n_end", value: nx.end }))),
+    h("div", { class: "form sem-form" },
+      field("Następny semestr", semCodeFields(nx.code, "n")), field("Nazwa", h("input", { name: "n_name", placeholder: SEM_NAME_HINT })),
+      field("Początek", h("input", { type: "date", name: "n_start", value: nx.start })), field("Koniec", h("input", { type: "date", name: "n_end", value: nx.end }))),
     h("div", { class: "field" }, "Co z przedmiotami?"),
     subs.length ? h("div", { class: "card flush" }, subs.map((s) => {
       const n = cur.filter((e) => e.subject === s.id).length;
@@ -719,7 +714,6 @@ async function endSemesterDialog() {
     acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, "Zakończ semestr")));
   const update = () => {
     const d = formData(f), code = semCodeOf(d, "n");
-    if (!nameTouched && code) name.value = semName(code, start.value);
     const c = { plan: 0, keep: 0, archive: 0 };
     subs.forEach((s) => c[d["c_" + s.id]]++);
     summary.textContent = `${old.code} → ${code || "?"}: w planie ${c.plan}, bez planu ${c.keep}, do archiwum ${c.archive}. Przed zmianą zrobię kopię zapasową.`;
@@ -769,7 +763,8 @@ function engineCard() {
     return h("div", { class: "card stack" }, statusRow(false, "Nie zainstalowano", "Silnik i model mowy to kilka GB — pobierasz je raz."),
       h("div", { class: "row" },
         e.nvidia ? btn("Zainstaluj (karta NVIDIA — szybko)", () => installEngine("cuda"), "primary", "inbox") : null,
-        btn(e.nvidia ? "Zainstaluj bez karty graficznej" : "Zainstaluj", () => installEngine("cpu"), e.nvidia ? "ghost" : "primary", e.nvidia ? null : "inbox")),
+        btn(e.nvidia ? "Zainstaluj bez karty graficznej" : "Zainstaluj", () => installEngine("cpu"), e.nvidia ? "ghost" : "primary", e.nvidia ? null : "inbox"),
+        btn("Jak to zrobić?", () => helpDialog("whisper"), "ghost sm", "info")),
       e.error ? h("div", { class: "small", style: "color:var(--bad)" }, e.error) : null);
   }
   const st = S.data.settings.engine;
@@ -788,8 +783,14 @@ function engineCard() {
       h("div", { class: "wide small muted" }, `WhisperX ${e.whisperx || "?"} · modele: ${e.models_dir}`),
       h("div", { class: "wide" }, btn("Sprawdź ponownie", async () => { ENGINE = await api("/api/status/engine?refresh=true"); render(true); }, "ghost sm", "refresh")))),
     h("div", {}, h("button", { class: "btn primary sm" }, "Zapisz")));
-  return h("div", { class: "card stack" },
-    statusRow(true, "Gotowe", e.cuda ? `Karta graficzna ${e.gpu}${e.vram_gb ? ` (${e.vram_gb} GB)` : ""}` : "Procesor — działa, ale wolniej"), f);
+  const hw = e.cuda ? `Karta graficzna ${e.gpu}${e.vram_gb ? ` (${e.vram_gb} GB)` : ""}` : "Procesor — działa, ale wolniej";
+  const busy = (S.jobs || []).some((j) => j.kind === "download" && ["queued", "running"].includes(j.status));
+  if (!e.models.includes(st.model)) return h("div", { class: "card stack" },
+    statusRow(false, busy ? "Pobieram model…" : `Brak modelu „${st.model}”`, busy ? "Postęp widać po lewej. Potem nagrania same zamienią się w tekst."
+      : "Silnik jest gotowy, ale bez modelu mowy nagrania nie zamienią się w tekst. Model pobierasz raz."),
+    busy ? null : h("div", {}, btn(`Pobierz model ${st.model}`, () => api("/api/engine/download", "POST", { model: st.model, diarize: false })
+      .then(() => { toast("Pobieram — postęp po lewej", 5000); refresh(); }), "primary sm", "inbox")), f);
+  return h("div", { class: "card stack" }, statusRow(true, "Gotowe", hw), f);
 }
 function speakersCard() {
   const e = ENGINE;
@@ -804,7 +805,6 @@ function speakersCard() {
     await api("/api/config", "POST", { hf_token: tok.hf_token.value }); tok.hf_token.value = ""; toast("Zapisano token"); refresh(); } },
     h("input", { name: "hf_token", type: "password", autocomplete: "off", placeholder: S.config.hf_token_set ? "token zapisany — wklej nowy, żeby zmienić" : "wklej token (hf_…)", style: "flex:1" }),
     h("button", { class: "btn sm" }, "Zapisz token"));
-  const ext = (href, label) => h("a", { href, target: "_blank", rel: "noopener" }, label);
   return h("div", { class: "card" },
     statusRow(false, "Wyłączone", "Jednorazowa konfiguracja, ok. 5 minut. Bez tego transkrypcje działają, tylko bez podziału na osoby."),
     h("ol", { class: "ol" },
@@ -817,14 +817,73 @@ function speakersCard() {
 }
 function claudeCard() {
   if (!CLAUDE) return h("div", { class: "card" }, statusRow(true, "Sprawdzam…", null, "loader"));
+  const recheck = btn("Sprawdź ponownie", async (e) => { e.currentTarget.disabled = true; CLAUDE = await api("/api/status/claude?refresh=true"); render(true); }, "ghost sm", "refresh");
   if (!CLAUDE.installed) return h("div", { class: "card stack" }, statusRow(false, "Nie znaleziono Claude Code", "Zainstaluj go i zaloguj się swoim kontem — potrzebna subskrypcja Claude."),
-    h("div", {}, h("a", { class: "btn sm", href: "https://claude.com/claude-code", target: "_blank", rel: "noopener" }, icon("external"), "Jak zainstalować")));
+    h("div", { class: "row" }, btn("Jak włączyć — krok po kroku", () => helpDialog("claude"), "primary sm", "info"), recheck));
   return h("div", { class: "card stack" }, statusRow(true, "Połączono", `Claude Code ${CLAUDE.version || ""}`.trim()),
-    h("div", { class: "row" }, btn("Claude na telefonie", phoneDialog, "", "phone")));
+    h("div", { class: "row" }, btn("Claude na telefonie", phoneDialog, "", "phone"), recheck));
 }
 async function installEngine(variant) {
   if (!(await ask("Zainstalować rozpoznawanie mowy?", `Pobiorę ok. ${variant === "cuda" ? "5" : "2"} GB. Możesz w tym czasie korzystać z aplikacji — postęp zobaczysz po lewej.`, "Zainstaluj"))) return;
   await api("/api/engine/install", "POST", { variant }); refresh();
+}
+
+// ================================================================= POMOC („?” przy ustawieniach)
+// Poradniki krok po kroku ze zrzutami ekranu (static/help/*.png), otwierane tam, gdzie się to robi.
+const ext = (href, label) => h("a", { href, target: "_blank", rel: "noopener" }, label);
+const kbd = (t) => h("b", {}, t);
+function copyCode(code) {
+  return h("div", { class: "help-code" }, h("code", {}, code),
+    btn("Kopiuj", (e) => { navigator.clipboard.writeText(code); e.currentTarget.textContent = "Skopiowano"; }, "ghost sm"));
+}
+const HELP = {
+  whisper: () => ({
+    title: "Jak zainstalować rozpoznawanie mowy (Whisper)",
+    intro: "Whisper zamienia nagrania zajęć na tekst — na tym komputerze, nagrania nie wychodzą do internetu. Instalujesz raz: silnik i jeden model mowy. Potrzebujesz ok. 10 GB wolnego miejsca i internetu na czas pobierania.",
+    steps: [
+      { t: ["Otwórz ", kbd("Ustawienia → Rozpoznawanie mowy"), ". Masz kartę graficzną NVIDIA? Kliknij ", kbd("Zainstaluj (karta NVIDIA — szybko)"), ". Bez karty NVIDIA kliknij ", kbd("Zainstaluj"), "."], img: "whisper-1.png" },
+      { t: ["Potwierdź. Pobierze się ok. 5 GB (z kartą NVIDIA) albo 2 GB. Postęp widać w lewym dolnym rogu okna — w tym czasie możesz normalnie korzystać z aplikacji."], img: ["whisper-2.png", "whisper-2b.png"] },
+      { t: ["Po instalacji karta pokaże ", kbd("Brak modelu"), ". Kliknij ", kbd("Pobierz model"), " — domyślnie large-v3, najlepsza jakość (ok. 3 GB plus ok. 2,8 GB modeli wyrównania dla angielskiego i polskiego)."], img: "whisper-3.png" },
+      { t: ["Inny model wybierzesz w polu ", kbd("Jakość"), " i klikniesz ", kbd("Zapisz"), ": large-v3 — karta NVIDIA z min. 6 GB pamięci; large-v3-turbo — słabsza karta, kilka razy szybciej; small lub medium — komputer bez karty NVIDIA."] },
+      { t: ["Gotowe: karta pokazuje ", kbd("Gotowe"), " i nazwę karty graficznej. Nowe nagrania same zamienią się w tekst (opcja ", kbd("Od razu zamieniaj nagrania na tekst"), " w sekcji Nagrania)."], img: "whisper-4.png" },
+      { id: "diarize", t: [kbd("Opcjonalnie — kto mówi."), " Żeby transkrypcje oznaczały „Prowadzący” i „Student 1, 2…”: w ", kbd("Ustawienia → Kto mówi"), " załóż darmowe konto na ", ext("https://huggingface.co/join", "huggingface.co"), ", zaakceptuj warunki ",
+        ext("https://huggingface.co/pyannote/speaker-diarization-community-1", "modelu pyannote"), ", utwórz token typu „Read” w ", ext("https://huggingface.co/settings/tokens", "ustawieniach konta"), ", wklej go, kliknij ", kbd("Zapisz token"), " i ", kbd("Pobierz"), "."], img: "whisper-5.png" },
+    ],
+    note: "Coś nie działa? Szczegóły i rozwiązania problemów: docs\\MODELE_WHISPER.md w folderze StudyFlow. Log aplikacji: %LOCALAPPDATA%\\StudyFlow\\studyflow.log.",
+  }),
+  claude: () => ({
+    title: "Jak włączyć Claude",
+    intro: "Claude robi z transkrypcji lekcje, ściągi i quizy oraz rozmawia z Tobą o materiale — także na telefonie. StudyFlow korzysta z programu Claude Code zalogowanego Twoim kontem. Potrzebna jest płatna subskrypcja Claude (Pro, Max, Team albo Enterprise) — darmowy plan nie obejmuje Claude Code.",
+    steps: [
+      { t: ["Na karcie ", kbd("Ustawienia → Claude"), " widzisz ", kbd("Nie znaleziono Claude Code"), " — trzeba go zainstalować (raz na komputer)."], img: "claude-1.png" },
+      { t: ["Otwórz PowerShell: kliknij ", kbd("Start"), ", wpisz ", kbd("PowerShell"), " i naciśnij Enter. Wklej to polecenie i naciśnij Enter (uprawnienia administratora nie są potrzebne):"], code: "irm https://claude.ai/install.ps1 | iex" },
+      { t: ["Zamknij okno PowerShell i otwórz je ponownie. Sprawdź instalację — powinien pojawić się numer wersji, np. „2.1.x (Claude Code)”:"], code: "claude --version" },
+      { t: ["Zaloguj się: wpisz poniższe polecenie i naciśnij Enter. Wybierz logowanie kontem Claude (subskrypcja) — otworzy się przeglądarka, zaloguj się i zatwierdź dostęp. Potem wróć do PowerShell i wpisz ", kbd("/exit"), "."], code: "claude" },
+      { t: ["Wróć do StudyFlow i kliknij ", kbd("Sprawdź ponownie"), " na karcie Claude. Gdy pokaże ", kbd("Połączono"), ", w przedmiocie możesz kliknąć ", kbd("Zrób lekcje"), " albo ", kbd("Rozmowa z Claude"), "."], img: ["claude-2.png", "claude-3.png"] },
+    ],
+    note: "Claude pracuje (i zużywa limit subskrypcji) tylko wtedy, gdy klikniesz „Zrób lekcje” albo otworzysz rozmowę — samo otwarcie StudyFlow nic nie zużywa. Zamiast PowerShell możesz użyć wiersza poleceń (CMD): curl -fsSL https://claude.ai/install.cmd -o install.cmd && install.cmd && del install.cmd",
+  }),
+};
+function helpBtn(key) {
+  return h("button", { class: "help-btn", type: "button", title: "Jak to zrobić? (krok po kroku)", "aria-label": "Pomoc: jak to zrobić",
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); helpDialog(key); } }, "?");
+}
+function helpDialog(key, focus) {
+  const x = HELP[key]();
+  modal(h("h2", {}, x.title), h("p", { class: "lead" }, x.intro),
+    h("ol", { class: "help-steps" }, x.steps.map((st) => h("li", { "data-step": st.id || null },
+      h("div", {}, st.t), st.code ? copyCode(st.code) : null,
+      [st.img || []].flat().map((img) => h("img", { src: "/static/help/" + img, alt: "", title: "Kliknij, żeby otworzyć w pełnym rozmiarze",
+        onclick: () => window.open("/static/help/" + img, "_blank") }))))),
+    x.note ? h("p", { class: "small muted" }, x.note) : null,
+    acts(btn("Zamknij", closeModal, "primary")));
+  const m = modalEl();
+  m.classList.add("help");
+  m.scrollTop = 0;
+  if (focus) {  // przewiń do kroku dopiero po wczytaniu obrazków nad nim (inaczej treść „ucieka” w dół)
+    const imgs = [...m.querySelectorAll("img")].map((i) => (i.complete ? null : new Promise((r) => { i.onload = i.onerror = r; })));
+    Promise.all(imgs).then(() => m.querySelector(`[data-step="${focus}"]`)?.scrollIntoView({ block: "start" }));
+  }
 }
 
 // ================================================================= DIALOGI
@@ -1090,7 +1149,7 @@ function render(force) {
     document.getElementById("proj-name").textContent = S.project.name;
     document.getElementById("proj-dot").style.background = S.project.color;
     const ps = document.getElementById("proj-sem");
-    ps.hidden = !S.data.semester.code; ps.textContent = S.data.semester.code || ""; ps.title = S.data.semester.name || "";
+    ps.hidden = !S.data.semester.code; ps.textContent = S.data.semester.code || ""; ps.title = semLabel(S.data.semester.code);
     document.title = `${S.project.name} — StudyFlow`;
   }
   const left = document.getElementById("rc-left");

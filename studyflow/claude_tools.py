@@ -33,7 +33,19 @@ LESSON_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"
 
 @lru_cache(maxsize=1)
 def claude_exe() -> str | None:
-    return shutil.which("claude")
+    """Polecenie `claude`. Instalator dopisuje je do PATH, ale już uruchomiony StudyFlow widzi stary PATH —
+    dlatego sprawdzamy też miejsca, w które instalują je instalator (~/.local/bin) i npm."""
+    found = shutil.which("claude")
+    if found:
+        return found
+    home = Path.home()
+    appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+    names = ("claude.exe", "claude.cmd") if sys.platform == "win32" else ("claude",)
+    for folder in (home / ".local" / "bin", appdata / "npm"):
+        for name in names:
+            if (folder / name).exists():
+                return str(folder / name)
+    return None
 
 
 def clean_env() -> dict:
@@ -52,11 +64,11 @@ def clean_env() -> dict:
 _status_cache: tuple[float, dict] | None = None
 
 
-def status() -> dict:
+def status(refresh: bool = False) -> dict:
     """Czy Claude Code jest zainstalowany. `claude --version` tylko wypisuje numer wersji — nie łączy się
     z modelem i nie zużywa tokenów; wynik i tak trzymamy 10 minut, żeby nie uruchamiać procesu co 30 s."""
     global _status_cache
-    if _status_cache and time.monotonic() - _status_cache[0] < 600:
+    if _status_cache and not refresh and time.monotonic() - _status_cache[0] < 600:
         return _status_cache[1]
     exe = claude_exe()
     if not exe:

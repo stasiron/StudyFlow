@@ -198,12 +198,12 @@ def _transcribe(job: Job):
     if not rec:
         raise RuntimeError("Nagranie zniknęło")
     if not engine.engine_python().exists():
-        raise RuntimeError("Silnik transkrypcji nie jest zainstalowany (Ustawienia → Silnik transkrypcji)")
+        raise RuntimeError("Silnik transkrypcji nie jest zainstalowany (Ustawienia → Rozpoznawanie mowy)")
     st = store.settings
     eng = st["engine"]
     model = eng.get("model", "large-v3")
     if model not in engine.downloaded_models():
-        raise RuntimeError(f"Model {model} nie jest pobrany (Ustawienia → Silnik transkrypcji)")
+        raise RuntimeError(f"Model {model} nie jest pobrany (Ustawienia → Rozpoznawanie mowy → Pobierz model)")
     subj = store.subject(rec["subject"]) or {"name": rec["subject"], "glossary": ""}
     lang = store.effective_lang(rec["subject"])
     start = datetime.fromisoformat(rec["start"])
