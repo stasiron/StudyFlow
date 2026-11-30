@@ -221,17 +221,44 @@ function drawWeek(start, wk, opts) {
     const col = h("div", { class: "col" + (iso === today ? " today" : "") + (free ? " holiday" : ""), style: { height: height + "px" }, "data-date": iso });
     for (let hh = 1; hh < h1 - h0; hh++) col.append(h("div", { class: "hl", style: { top: hh * PX + "px" } }));
     attachSelect(col, iso, h0, h1, PX, opts);
-    for (const x of timed.filter((t) => t.on === iso)) col.append(itemBlock(x, h0, PX, opts));
+    const dayItems = timed.filter((t) => t.on === iso);
+    const lanes = layoutLanes(dayItems);
+    for (const x of dayItems) col.append(itemBlock(x, h0, PX, opts, lanes.get(x)));
     if (planSel && planSel.date === iso) col.append(selBox(planSel.start, planSel.end, h0, PX));
     grid.append(col);
   }
   return grid;
 }
 
-function itemBlock(x, h0, PX, opts) {
+const itemSpan = (x) => {
   const isClass = x.type === "class";
   const s = toMin(isClass ? x.start : x.time);
-  const e = isClass ? toMin(x.end) : (x.end ? toMin(x.end) : s + 60);
+  return [s, isClass ? toMin(x.end) : (x.end ? toMin(x.end) : s + 60)];
+};
+
+// Zajęcia nachodzące na siebie stoją obok siebie (jak w Kalendarzu Google), zamiast się zasłaniać.
+// Zwraca Map: wpis → { lane, lanes }.
+function layoutLanes(items) {
+  const out = new Map();
+  const sorted = [...items].sort((a, b) => itemSpan(a)[0] - itemSpan(b)[0] || itemSpan(b)[1] - itemSpan(a)[1]);
+  let group = [], laneEnds = [], groupEnd = -1;
+  const flush = () => { for (const x of group) out.get(x).lanes = laneEnds.length; group = []; laneEnds = []; };
+  for (const x of sorted) {
+    const [s, e] = itemSpan(x);
+    if (s >= groupEnd) flush();
+    let lane = laneEnds.findIndex((end) => end <= s);
+    if (lane < 0) { lane = laneEnds.length; laneEnds.push(e); } else laneEnds[lane] = e;
+    out.set(x, { lane, lanes: 1 });
+    group.push(x);
+    groupEnd = Math.max(groupEnd, e);
+  }
+  flush();
+  return out;
+}
+
+function itemBlock(x, h0, PX, opts, place = { lane: 0, lanes: 1 }) {
+  const isClass = x.type === "class";
+  const [s, e] = itemSpan(x);
   const top = (s - h0 * 60) / 60 * PX, ht = Math.max(opts.compact ? 18 : 24, (e - s) / 60 * PX - 3);
   const mine = !opts.subject || x.subject === opts.subject;
   const cls = "slot" + (isClass ? (x.subject ? "" : " cal") : " ev") + (mine ? "" : " dim");
@@ -242,7 +269,10 @@ function itemBlock(x, h0, PX, opts) {
     if (isClass) planDialog({ entry: S.data.schedule.find((z) => z.id === x.id) || x, on: x.on });
     else planDialog({ event: S.data.events.find((z) => z.id === x.id) || x });
   };
-  return h("div", { class: cls, style: { top: top + "px", height: ht + "px", "--c": x.subject ? subjColor(x.subject) : "#8a8f99" }, onclick: open,
+  const side = place.lanes > 1
+    ? { left: `calc(4px + (100% - 8px) * ${place.lane / place.lanes})`, right: "auto", width: `calc((100% - 8px) / ${place.lanes} - 2px)` }
+    : {};
+  return h("div", { class: cls, style: { top: top + "px", height: ht + "px", ...side, "--c": x.subject ? subjColor(x.subject) : "#8a8f99" }, onclick: open,
     title: [title, form, `${hm(s)}–${hm(e)}`, x.room ? "sala " + x.room : "", x.notes || ""].filter(Boolean).join("\n") },
   h("b", {}, title),
   opts.compact && ht < 40 ? null : h("span", {}, [form, `${hm(s)}–${hm(e)}`].filter(Boolean).join(" · ")),
@@ -344,7 +374,7 @@ function planDialog(o = {}) {
           h("a", { href: "#", onclick: async (e) => { e.preventDefault(); await api("/api/subjects", "POST", { name: st.name.trim() }); await refresh(); toast(`Dodano przedmiot „${st.name.trim()}”`); draw(); } }, "Utwórz z tego przedmiot")]));
     };
     updateHint();
-    const dl = h("datalist", { id: "plan-subjects" }, S.data.subjects.map((x) => h("option", { value: x.name })));
+    const dl = h("datalist", { id: "plan-subjects" }, activeSubjects().map((x) => h("option", { value: x.name })));
     // formy przedmiotu
     let forms = null;
     if (isClass && s) {
@@ -471,7 +501,7 @@ function formsBar(s, kind) {
 }
 
 function subjectPlanCard(s, kind) {
-  const mine = S.data.schedule.filter((e) => e.subject === s.id).sort((a, b) => a.weekday - b.weekday || a.start.localeCompare(b.start));
+  const mine = curSchedule().filter((e) => e.subject === s.id).sort((a, b) => a.weekday - b.weekday || a.start.localeCompare(b.start));
   return h("div", {},
     sec("Plan zajęć", h("span", { class: "muted small" }, "kliknij godzinę")),
     weekGrid({ subject: s.id, kind, compact: true }),
