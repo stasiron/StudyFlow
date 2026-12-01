@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -122,6 +123,23 @@ def open_terminal(subject_id: str, kind: str) -> dict:
     return {"ok": True, "cwd": str(folder), "name": title}
 
 
+def subject_title(subject_id: str) -> str:
+    subj = get_store().subject(subject_id) or {"name": subject_id}
+    return f"{subj['name']} - cały przedmiot"  # zwykły myślnik: bezpieczny w cmd.exe
+
+
+def open_subject_terminal(subject_id: str) -> dict:
+    """Rozmowa z Remote Control w folderze przedmiotu (wszystkie formy zajęć naraz) — z panelu sterowania."""
+    store = get_store()
+    if not store.subject(subject_id):
+        raise RuntimeError("Nie ma takiego przedmiotu")
+    folder = store.subject_dir(subject_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    title = subject_title(subject_id)
+    _open_console(folder, title, ["--remote-control", title])
+    return {"ok": True, "cwd": str(folder), "name": title}
+
+
 def session_name() -> str:
     """Nazwa rozmowy/serwera Remote Control tego projektu (widoczna w aplikacji Claude na telefonie)."""
     proj = active_project()
@@ -166,12 +184,27 @@ def _process_cmdlines() -> list[str]:
     return r.stdout.splitlines()
 
 
+def _runs(cmdline: str, name: str) -> bool:
+    """Czy w poleceniu jest rozmowa/serwer Remote Control dokładnie o tej nazwie
+    („Fizyka - cały przedmiot” nie pasuje do „Fizyka - cały przedmiot 2”)."""
+    if "remote-control" not in cmdline:
+        return False
+    n = re.escape(name)
+    return re.search(rf'(?:--remote-control|--name)\s+(?:"{n}"|{n}(?=\s|$))', cmdline) is not None
+
+
+def running_sessions(names: list[str]) -> set[str]:
+    """Które z podanych rozmów Remote Control już działają — jedno odczytanie listy procesów dla wszystkich."""
+    try:
+        lines = _process_cmdlines()
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {n for n in names if any(_runs(c, n) for c in lines)}
+
+
 def remote_running(name: str) -> bool:
     """Czy rozmowa/serwer Remote Control o tej nazwie już działa (np. z poprzedniego otwarcia aplikacji)."""
-    try:
-        return any("remote-control" in c and name in c for c in _process_cmdlines())
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    return bool(running_sessions([name]))
 
 
 def autostart(mode: str) -> dict | None:
@@ -243,7 +276,8 @@ def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str
         f"Przestrzeń nauki (pracuj tylko w niej): {folder}\n"
         f"Transkrypcje:\n{tlist}\n\n"
         f"Materiały wrzucone przez studenta (folder materialy/, najnowsze pierwsze) — przejrzyj je i wykorzystaj "
-        f"te, które dotyczą opracowywanych zajęć:\n{mlist}\n\n"
+        f"te, które dotyczą opracowywanych zajęć. Podfoldery to podział studenta (np. „Wejściówki”, „Protokoły”): "
+        f"nazwa folderu mówi, do czego służy materiał:\n{mlist}\n\n"
         f"Ustawienia: język zajęć — {LANGS[lang['class_language']]}; język nauki (lekcji) — "
         f"{LANGS[lang['study_language']]}; terminologia — {TERMINOLOGY[lang['terminology']]}.\n"
         f"Słowniczek / słowa kluczowe przedmiotu podane przez studenta:\n{glossary}\n\n"

@@ -148,3 +148,54 @@ def test_project_lock_is_exclusive(tmp_path, monkeypatch):
     assert other.returncode == 7, other.stderr  # drugi proces nie dostaje tego samego projektu
     other = subprocess.run([sys.executable, "-c", code.replace("'p1'", "'p2'")], capture_output=True, text=True)
     assert other.returncode == 0, other.stderr
+
+
+def test_material_folders_create_move_rename_delete(env):
+    """Foldery w materiałach (np. laby: Wejściówki / Protokoły) — tworzenie, przenoszenie, zmiana nazwy, kosz."""
+    from studyflow import materials, workspace
+    workspace.ensure_class(env, "fiz", "ogolny")
+    base = materials.folder(env, "fiz", "ogolny")
+    materials.save(base, "instrukcja.docx", io.BytesIO(DOCX))
+    (base / "protokol.pdf").write_bytes(b"%PDF")
+
+    assert materials.make_folder(base, "", "Wejściówki") == "Wejściówki"
+    assert materials.make_folder(base, "Wejściówki", "Lab 1") == "Wejściówki/Lab 1"
+    with pytest.raises(ValueError):
+        materials.make_folder(base, "", "Wejściówki")           # już jest
+    with pytest.raises(ValueError):
+        materials.make_folder(base, "", "   ")
+    assert materials.make_folder(base, "", "../poza") == "poza"  # bez wychodzenia poza materiały
+    assert not (base.parent / "poza").exists()
+
+    # plik Office przeniesiony do folderu: tekst dla Claude liczony od nowej ścieżki
+    assert materials.move(base, "instrukcja.docx", "Wejściówki/Lab 1") == "Wejściówki/Lab 1/instrukcja.docx"
+    items = {m["name"]: m for m in materials.list_materials(env, "fiz", "ogolny")}
+    assert items["Wejściówki/Lab 1/instrukcja.docx"]["dir"] == "Wejściówki/Lab 1"
+    assert items["protokol.pdf"]["dir"] == ""
+    assert "Prawo Ohma" in (env.root / items["Wejściówki/Lab 1/instrukcja.docx"]["text_path"]).read_text(encoding="utf-8")
+    assert [p.name for p in (base / materials.TEXT_DIR).glob("*.md")] == ["Wejściówki__Lab 1__instrukcja.docx.md"]
+
+    folders = {f["name"]: f["files"] for f in materials.list_folders(base)}
+    assert folders == {"Wejściówki": 1, "Wejściówki/Lab 1": 1, "poza": 0}  # .tekst ukryty
+
+    with pytest.raises(ValueError):
+        materials.move(base, "Wejściówki", "Wejściówki/Lab 1")  # folder do samego siebie
+    with pytest.raises(ValueError):
+        materials.move(base, "../../../studyflow.json", "")
+    with pytest.raises(ValueError):
+        materials.move(base, "protokol.pdf", ".tekst")          # do ukrytego folderu nie
+    assert materials.rename(base, "poza", "Protokoły") == "Protokoły"
+    assert materials.move(base, "protokol.pdf", "Protokoły") == "Protokoły/protokol.pdf"
+    assert materials.rename(base, "Protokoły/protokol.pdf", "Lab 1 - sprawozdanie") == "Protokoły/Lab 1 - sprawozdanie.pdf"
+
+    # dodawanie prosto do folderu
+    assert materials.save(base, "wzor.pdf", io.BytesIO(b"%PDF"), "Protokoły").parent.name == "Protokoły"
+    with pytest.raises(ValueError):
+        materials.save(base, "x.pdf", io.BytesIO(b"%PDF"), "nie-ma")
+
+    # usunięcie folderu: cały do kosza StudyFlow, tekst Office znika
+    assert materials.delete(env, base, "Wejściówki")
+    assert (env.root / ".studyflow" / "kosz" / "materialy" / "Wejściówki" / "Lab 1" / "instrukcja.docx").exists()
+    assert not list((base / materials.TEXT_DIR).glob("*.md"))
+    assert not materials.delete(env, base, "")  # sam folder materiałów — nie
+    assert base.is_dir()

@@ -1,7 +1,7 @@
 """Materiały do zajęć: zwykłe pliki w folderze `materialy/` przestrzeni nauki.
 
 Użytkownik wrzuca tam co chce (PDF-y, slajdy, zdjęcia tablicy, notatki, arkusze) — z panelu albo
-po prostu w Eksploratorze. StudyFlow tylko je pokazuje i dla plików Office (.docx/.pptx/.xlsx/.odt/.odp)
+po prostu w Eksploratorze — i może je rozkładać do własnych folderów (np. laby: „Wejściówki”, „Protokoły”). StudyFlow tylko je pokazuje i dla plików Office (.docx/.pptx/.xlsx/.odt/.odp)
 zapisuje obok wyciągnięty tekst w `materialy/.tekst/`, bo Claude czyta PDF-y, obrazy i tekst,
 ale nie pliki Office.
 """
@@ -80,8 +80,10 @@ def list_materials(store: Store, sid: str, kind: str) -> list[dict[str, Any]]:
             continue
         ext = f.suffix.lower()
         tp = text_path(base, f)
+        rel = f.relative_to(base)
         out.append({
-            "name": f.relative_to(base).as_posix(),
+            "name": rel.as_posix(),
+            "dir": rel.parent.as_posix() if rel.parent.parts else "",  # folder w materiałach ("" = główny)
             "path": store.rel(f),
             "size": st.st_size,
             "mtime": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
@@ -114,9 +116,13 @@ def _unique(path: Path) -> Path:
         i += 1
 
 
-def save(base: Path, filename: str, data: BinaryIO) -> Path:
+def save(base: Path, filename: str, data: BinaryIO, sub: str = "") -> Path:
+    """Zapisuje plik w materiałach (sub: folder w materiałach, np. „Wejściówki”)."""
     base.mkdir(parents=True, exist_ok=True)
-    dst = _unique(base / safe_name(filename))
+    where = resolve_dir(base, sub) if sub else base
+    if where is None:
+        raise ValueError("Nie ma takiego folderu")
+    dst = _unique(where / safe_name(filename))
     tmp = dst.with_name(dst.name + ".part")
     with tmp.open("wb") as fh:
         shutil.copyfileobj(data, fh, length=1 << 20)
@@ -125,25 +131,104 @@ def save(base: Path, filename: str, data: BinaryIO) -> Path:
     return dst
 
 
-def resolve(base: Path, name: str) -> Path | None:
-    """Ścieżka materiału po nazwie z panelu — tylko wewnątrz folderu materiałów."""
+def _inside(base: Path, name: str) -> Path | None:
+    """Ścieżka z panelu → plik/folder wewnątrz materiałów (bez wyjścia poza nie i bez folderów ukrytych)."""
     try:
-        p = (base / name).resolve()
-        p.relative_to(base.resolve())
+        p = (base / (name or "")).resolve()
+        rel = p.relative_to(base.resolve())
     except (ValueError, OSError):
         return None
-    return p if p.is_file() else None
+    if any(x.startswith(".") for x in rel.parts):
+        return None
+    return p
+
+
+def resolve(base: Path, name: str) -> Path | None:
+    """Ścieżka materiału po nazwie z panelu — tylko wewnątrz folderu materiałów."""
+    p = _inside(base, name)
+    return p if p and p.is_file() else None
+
+
+def resolve_dir(base: Path, name: str) -> Path | None:
+    """Folder w materiałach ("" = sam folder materiałów)."""
+    p = _inside(base, name)
+    return p if p and p.is_dir() else None
+
+
+def _rel(base: Path, p: Path) -> str:
+    return p.resolve().relative_to(base.resolve()).as_posix()
+
+
+def list_folders(base: Path) -> list[dict[str, Any]]:
+    """Wszystkie foldery w materiałach (także puste), z liczbą plików w środku (razem z podfolderami)."""
+    if not base.exists():
+        return []
+    files = _files(base)
+    out = []
+    for d in sorted(p for p in base.rglob("*") if p.is_dir()):
+        rel = d.relative_to(base)
+        if any(x.startswith(".") for x in rel.parts):
+            continue
+        out.append({"name": rel.as_posix(), "files": sum(1 for f in files if d in f.parents)})
+    return out
+
+
+def make_folder(base: Path, parent: str, name: str) -> str:
+    where = resolve_dir(base, parent) if parent else base
+    clean = safe_name(name).lstrip(".")
+    if where is None or not clean or not name.strip():
+        raise ValueError("Nieprawidłowa nazwa folderu")
+    where.mkdir(parents=True, exist_ok=True)
+    d = where / clean
+    if d.exists():
+        raise ValueError(f"Folder „{clean}” już tu jest")
+    d.mkdir()
+    return _rel(base, d)
+
+
+def move(base: Path, name: str, to: str) -> str:
+    """Przenosi plik albo folder do innego folderu materiałów ("" = główny). Zwraca nową ścieżkę."""
+    src = _inside(base, name)
+    dst_dir = resolve_dir(base, to) if to else base
+    if not name or src is None or not src.exists() or src == base.resolve() or dst_dir is None:
+        raise ValueError("Nie ma takiego pliku albo folderu")
+    if src.is_dir() and (dst_dir.resolve() == src or src in dst_dir.resolve().parents):
+        raise ValueError("Nie można przenieść folderu do niego samego")
+    if src.parent == dst_dir.resolve():
+        return _rel(base, src)
+    dst = _unique(dst_dir / src.name)
+    shutil.move(str(src), dst)
+    sync_texts(base)  # tekst z plików Office liczony od nowej ścieżki
+    return _rel(base, dst)
+
+
+def rename(base: Path, name: str, new: str) -> str:
+    src = _inside(base, name)
+    clean = safe_name(new).lstrip(".")
+    if not name or src is None or not src.exists() or src == base.resolve() or not clean or not new.strip():
+        raise ValueError("Nieprawidłowa nazwa")
+    if src.is_file() and not Path(clean).suffix:
+        clean += src.suffix  # zmiana nazwy pliku bez rozszerzenia zostawia stare
+    dst = src.with_name(clean)
+    if dst == src:
+        return _rel(base, src)
+    if dst.exists() and dst.name.casefold() != src.name.casefold():
+        raise ValueError(f"„{clean}” już tu jest")
+    src.rename(dst)
+    sync_texts(base)
+    return _rel(base, dst)
 
 
 def delete(store: Store, base: Path, name: str) -> bool:
-    """Nie kasuje na stałe — plik trafia do kosza StudyFlow (.studyflow/kosz/materialy)."""
-    p = resolve(base, name)
-    if not p:
+    """Nie kasuje na stałe — plik (albo cały folder) trafia do kosza StudyFlow (.studyflow/kosz/materialy)."""
+    p = _inside(base, name)
+    if not name or not p or not p.exists() or p == base.resolve():
         return False
     trash = store.root / ".studyflow" / "kosz" / MATERIALS_DIR
     trash.mkdir(parents=True, exist_ok=True)
     shutil.move(str(p), _unique(trash / p.name))
-    text_path(base, p).unlink(missing_ok=True)
+    if p.is_file() or not p.exists():
+        sync_texts(base)  # usuwa tekst po przeniesionych do kosza plikach Office
     return True
 
 

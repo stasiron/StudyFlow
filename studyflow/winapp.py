@@ -67,6 +67,45 @@ def desktop_shortcut() -> Path:
     return desktop_dir() / f"{APP_NAME}.lnk"
 
 
+def startup_shortcut() -> Path:
+    """Skrót w Autostarcie (shell:startup) — StudyFlow uruchamia się po zalogowaniu do Windows."""
+    return _shell_folder(0x0007) / f"{APP_NAME}.lnk"  # CSIDL_STARTUP
+
+
+def autostart_project() -> str | None:
+    """Projekt, który StudyFlow otwiera po zalogowaniu do Windows (None = wyłączone)."""
+    if not IS_WINDOWS:
+        return None
+    lnk = startup_shortcut()
+    try:
+        mtime = lnk.stat().st_mtime_ns
+    except OSError:
+        return None
+    if _autostart_cache.get("key") == (str(lnk), mtime):  # panel pyta o to co 2 s — skrót czytamy tylko po zmianie
+        return _autostart_cache["pid"]
+    try:
+        args = read_shortcut(lnk)["args"].split()
+    except OSError:
+        return None
+    pid = args[args.index("--project") + 1] if "--project" in args[:-1] else ""
+    _autostart_cache.update(key=(str(lnk), mtime), pid=pid)
+    return pid
+
+
+_autostart_cache: dict = {}
+
+
+def set_autostart(pid: str | None) -> str | None:
+    """Włącza (dla projektu pid) albo wyłącza (None) uruchamianie StudyFlow po zalogowaniu.
+    Jeden skrót = jeden projekt: włączenie dla tego projektu zastępuje poprzedni. Bez uprawnień administratora."""
+    lnk = startup_shortcut()
+    if pid:
+        write_shortcut(lnk, ["--project", pid], description="StudyFlow — uruchamianie po zalogowaniu")
+    else:
+        lnk.unlink(missing_ok=True)
+    return pid or None
+
+
 # ---------------------------------------------------------------- COM przez ctypes
 if IS_WINDOWS:
     from ctypes import wintypes
@@ -361,7 +400,7 @@ def remove_folder_after_exit(folder: Path) -> None:
 def uninstall() -> list[str]:
     """Usuwa skróty StudyFlow i wpis w Aplikacjach. Dane nauki, ustawienia i folder programu zostają."""
     removed = []
-    for folder in (start_menu_dir(), desktop_dir()):
+    for folder in (start_menu_dir(), desktop_dir(), startup_shortcut().parent):
         for lnk in our_shortcuts(folder):
             lnk.unlink(missing_ok=True)
             removed.append(str(lnk))

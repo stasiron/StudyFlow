@@ -62,6 +62,7 @@ const ICONS = {
   slides: '<rect x="3.5" y="4" width="17" height="12" rx="1.5"/><path d="M12 16v4M8.5 20h7M7.5 12.5l3-3 2.5 2 3.5-3.5"/>',
   archive: '<rect x="3.5" y="4" width="17" height="5" rx="1.2"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>',
   download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
+  move: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M9.5 13.5h6M13 11l2.5 2.5L13 16"/>',
   upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
 };
 function icon(name, cls) {
@@ -221,10 +222,7 @@ function viewToday() {
   if (hol) page.append(h("div", { class: "note warn", style: "margin-bottom:24px" }, icon("calendar"), h("div", {}, h("b", {}, `Dziś święto: ${hol.name}. `), "Zajęć z planu dziś nie ma.")));
 
   const left = h("div", {});
-  const classes = S.today_classes, hasPlan = curSchedule().length > 0;
-  left.append(sec("Dzisiejsze zajęcia", classes.length ? plural(classes.length, "zajęcia", "zajęcia", "zajęć") : null),
-    h("div", { class: "card flush" }, classes.length ? classes.map(classRow) : emptyBox("calendar", hasPlan ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
-      hasPlan ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft"))));
+  left.append(...dayClasses(curSchedule().length > 0));
   const todos = todoItems();
   left.append(sec("Do zrobienia"), h("div", { class: "card flush" }, todos.length ? todos : emptyBox("check", "Wszystko na bieżąco.")));
 
@@ -276,24 +274,84 @@ function welcome() {
       step(3, "Ucz się", "Claude przygotuje lekcje, ściągi i quizy. Rozmawiaj o materiale także na telefonie.")),
     h("div", { class: "row" }, btn("Dodaj pierwszy przedmiot", () => subjectDialog(null), "primary lg", "plus")));
 }
-function classRow(c) {
-  if (!c.subject) return h("div", { class: "cls" },
+// „Dzisiejsze zajęcia”: to, co trwa, i wszystko, co dziś jeszcze będzie — z przerwami między zajęciami.
+// Gdy dziś nic już nie zostało: wszystkie zajęcia najbliższego kolejnego dnia (S.next_classes z serwera).
+const clsMin = (hm) => { const [a, b] = String(hm || "0:0").split(":").map(Number); return a * 60 + (b || 0); };
+const clsEndMin = (c) => (clsMin(c.end) > clsMin(c.start) ? clsMin(c.end) : clsMin(c.end) + 1440); // kończy się po północy
+const nowMinOfDay = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const fmtMinutes = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`);
+const minToHM = (m) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
+function dayClasses(hasPlan) {
+  const now = nowMinOfDay(), today = S.today_classes;
+  const left = today.filter((c) => clsEndMin(c) > now);
+  const next = S.next_classes;
+  let title, more, list, live = true, on = S.today;
+  if (left.length) {
+    title = "Dzisiejsze zajęcia";
+    more = left.length < today.length ? `jeszcze ${left.length} z ${today.length}` : plural(left.length, "zajęcia", "zajęcia", "zajęć");
+  } else if (next) {
+    const n = daysUntil(next.date);
+    title = n === 1 ? "Jutro" : cap(plDate(next.date));
+    more = today.length ? "dziś już koniec zajęć" : "dziś bez zajęć";
+    list = next.classes; live = false; on = next.date;
+  } else {
+    return [sec("Dzisiejsze zajęcia"), h("div", { class: "card flush" }, emptyBox("calendar",
+      today.length ? "Dziś już koniec zajęć." : hasPlan ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
+      hasPlan ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft")))];
+  }
+  list = list || left;
+  const rows = [];
+  // trwa przerwa (coś się już dziś skończyło, a nic nie trwa) → pasek przerwy na górze, z tym, ile jeszcze zostało
+  const ended = live ? today.filter((c) => clsEndMin(c) <= now).map(clsEndMin) : [];
+  let lastEnd = ended.length && clsMin(list[0].start) > now ? Math.max(...ended) : null;
+  for (const c of list) {
+    const s = clsMin(c.start), e = clsEndMin(c);
+    if (lastEnd !== null && s >= lastEnd) rows.push(breakRow(lastEnd, s, live && now >= lastEnd && now < s ? s - now : null));
+    const state = !live ? "later" : s <= now ? "now" : "next";
+    rows.push(classRow(c, { state, on, left: state === "now" ? e - now : null, until: state === "next" && lastEnd === null ? s - now : null }));
+    lastEnd = lastEnd === null ? e : Math.max(lastEnd, e);
+  }
+  return [sec(title, more), h("div", { class: "card flush day" }, rows)];
+}
+function breakRow(from, to, leftNow) {
+  const len = to - from;
+  return h("div", { class: "brk" + (leftNow != null ? " on" : "") },
+    h("span", { class: "line" }),
+    h("span", { class: "lbl" }, len ? `Przerwa ${fmtMinutes(len)}` : "Bez przerwy", len ? h("span", { class: "t" }, ` · ${minToHM(from)}–${minToHM(to)}`) : null,
+      leftNow != null ? h("b", {}, ` · teraz, jeszcze ${fmtMinutes(leftNow)}`) : null),
+    h("span", { class: "line" }));
+}
+function classRow(c, opt = {}) {
+  const { state = "now", on = S.today } = opt;
+  const tag = state === "now" ? h("span", { class: "pill acc" }, icon("clock"), `Trwa · jeszcze ${fmtMinutes(opt.left)}`)
+    : opt.until != null ? h("span", { class: "pill" }, icon("clock"), `za ${fmtMinutes(opt.until)}`) : null;
+  const cls = "cls" + (state === "now" ? " now" : "");
+  if (!c.subject) return h("div", { class: cls },
     h("div", { class: "time" }, c.start, h("span", {}, c.end)),
     h("div", { class: "bar", style: { background: "#8a8f99" } }),
-    h("div", {}, h("div", { class: "name" }, c.title), c.room || c.notes ? h("div", { class: "meta" }, [c.room ? "Sala " + c.room : null, c.notes].filter(Boolean).join(" · ")) : null),
-    h("div", { class: "acts" }, iconBtn("edit", "Zmień", () => planDialog({ entry: S.data.schedule.find((e) => e.id === c.id) || c, on: S.today }))));
-  const recs = S.data.recordings.filter((r) => r.subject === c.subject && r.kind === c.kind && (r.start || "").startsWith(S.today));
-  const busy = recs.some((r) => ["queued", "transcribing"].includes(r.status));
-  const hasText = recs.some((r) => r.status === "done");
-  const lessons = recs.some((r) => r.lessons_made);
-  const step = (label, done, spin) => h("span", { class: "pill " + (done ? "ok" : spin ? "acc" : "") }, icon(done ? "check" : spin ? "loader" : "clock", spin ? "spin" : ""), label);
-  return h("div", { class: "cls" },
+    h("div", {}, h("div", { class: "name" }, c.title), c.room || c.notes ? h("div", { class: "meta" }, [c.room ? "Sala " + c.room : null, c.notes].filter(Boolean).join(" · ")) : null,
+      tag ? h("div", { class: "pipe" }, tag) : null),
+    h("div", { class: "acts" }, iconBtn("edit", "Zmień", () => planDialog({ entry: S.data.schedule.find((e) => e.id === c.id) || c, on }))));
+  if (state !== "now") return h("div", { class: cls },
     h("div", { class: "time" }, c.start, h("span", {}, c.end)),
     h("div", { class: "bar", style: { background: subjColor(c.subject) } }),
     h("div", {},
       h("div", { class: "name" }, subjName(c.subject), h("span", { class: "muted", style: "font-weight:400" }, c.kind !== DEFAULT_FORM ? " · " + kindName(c.subject, c.kind) : "")),
       c.room ? h("div", { class: "meta" }, "Sala " + c.room) : null,
-      h("div", { class: "pipe" }, step("Nagranie", recs.length > 0), step(busy ? "Transkrypcja…" : "Tekst", hasText, busy), step("Lekcje", lessons))),
+      tag ? h("div", { class: "pipe" }, tag) : null),
+    h("div", { class: "acts" }, iconBtn("chev", "Otwórz przedmiot", () => go(`#przedmiot/${c.subject}/${c.kind}`))));
+  const recs = S.data.recordings.filter((r) => r.subject === c.subject && r.kind === c.kind && (r.start || "").startsWith(S.today));
+  const busy = recs.some((r) => ["queued", "transcribing"].includes(r.status));
+  const hasText = recs.some((r) => r.status === "done");
+  const lessons = recs.some((r) => r.lessons_made);
+  const step = (label, done, spin) => h("span", { class: "pill " + (done ? "ok" : spin ? "acc" : "") }, icon(done ? "check" : spin ? "loader" : "clock", spin ? "spin" : ""), label);
+  return h("div", { class: cls },
+    h("div", { class: "time" }, c.start, h("span", {}, c.end)),
+    h("div", { class: "bar", style: { background: subjColor(c.subject) } }),
+    h("div", {},
+      h("div", { class: "name" }, subjName(c.subject), h("span", { class: "muted", style: "font-weight:400" }, c.kind !== DEFAULT_FORM ? " · " + kindName(c.subject, c.kind) : "")),
+      c.room ? h("div", { class: "meta" }, "Sala " + c.room) : null,
+      h("div", { class: "pipe" }, tag, step("Nagranie", recs.length > 0), step(busy ? "Transkrypcja…" : "Tekst", hasText, busy), step("Lekcje", lessons))),
     h("div", { class: "acts" },
       hasText && !lessons ? btn("Zrób lekcje", () => lessonDialog(c.subject, c.kind), "primary sm", "sparkles") : null,
       iconBtn("chev", "Otwórz przedmiot", () => go(`#przedmiot/${c.subject}/${c.kind}`))));
@@ -472,19 +530,129 @@ const MAT_TYPE = {
 };
 const OFFICE_TYPES = ["slides", "doc", "sheet"];
 const matApi = (sid, kind, what = "") => `/api/class/${encodeURIComponent(sid)}/${encodeURIComponent(kind)}/materials${what}`;
+// Materiały można rozkładać do folderów (np. laby: „Wejściówki”, „Protokoły”) — chodzi się po nich jak w Eksploratorze.
+const matDir = {};  // otwarty folder materiałów: "przedmiot/forma" → "Wejściówki/Lab 1" ("" = główny)
+const MAT_DRAG = "application/x-studyflow-material";
+const parentOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+const dragHas = (e, type) => [...(e.dataTransfer?.types || [])].includes(type);
+function matDropTarget(el, s, kind, path) {
+  // upuszczenie kafelka materiału = przeniesienie tutaj; upuszczenie plików z dysku = dodanie tutaj
+  el.addEventListener("dragover", (e) => { if (dragHas(e, MAT_DRAG) || dragHas(e, "Files")) { e.preventDefault(); e.stopPropagation(); el.classList.add("over"); } });
+  el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("over"); });
+  el.addEventListener("drop", (e) => {
+    el.classList.remove("over");
+    const name = e.dataTransfer.getData(MAT_DRAG);
+    if (name) { e.preventDefault(); e.stopPropagation(); moveMaterial(s, kind, name, path); }
+    else if (e.dataTransfer.files.length) { e.preventDefault(); e.stopPropagation(); uploadMaterials(s.id, kind, e.dataTransfer.files, path); }
+  });
+}
+function openMatDir(s, kind, path) { matDir[s.id + "/" + kind] = path; render(true); }
 function materialsSection(s, kind, d) {
-  const mats = d.materials || [];
-  const input = h("input", { type: "file", multiple: true, hidden: true, onchange: () => uploadMaterials(s.id, kind, input.files) });
-  const add = h("div", { class: "mat add" + (mats.length ? "" : " wide"), tabindex: 0, onclick: () => input.click(), onkeydown: (e) => e.key === "Enter" && input.click() },
+  const key = s.id + "/" + kind;
+  const folders = d.material_folders || [];
+  const all = d.materials || [];
+  let dir = matDir[key] || "";
+  if (dir && !folders.some((f) => f.name === dir)) dir = matDir[key] = ""; // folder zniknął (np. usunięty w Eksploratorze)
+  const mats = all.filter((m) => (m.dir || "") === dir);
+  const subs = folders.filter((f) => parentOf(f.name) === dir);
+  const empty = !mats.length && !subs.length;
+  const input = h("input", { type: "file", multiple: true, hidden: true, onchange: () => uploadMaterials(s.id, kind, input.files, dir) });
+  const add = h("div", { class: "mat add" + (empty ? " wide" : ""), tabindex: 0, onclick: () => input.click(), onkeydown: (e) => e.key === "Enter" && input.click() },
     h("div", { class: "thumb" }, icon("upload")),
-    h("div", { class: "meta" }, h("div", { class: "nm" }, "Dodaj materiały"),
-      h("div", { class: "small muted" }, mats.length ? "albo przeciągnij pliki tutaj" : "Slajdy, PDF-y, zdjęcia tablicy, notatki — przeciągnij tutaj. Claude użyje ich przy lekcjach.")));
-  const grid = h("div", { class: "mats" }, mats.map((m) => matTile(s, kind, m)), add, input);
-  grid.addEventListener("dragover", (e) => { e.preventDefault(); grid.classList.add("over"); });
+    h("div", { class: "meta" }, h("div", { class: "nm" }, dir ? `Dodaj do „${dir.split("/").pop()}”` : "Dodaj materiały"),
+      h("div", { class: "small muted" }, !empty ? "albo przeciągnij pliki tutaj"
+        : dir ? "Folder jest pusty — przeciągnij tu pliki z dysku albo kafelki materiałów."
+          : "Slajdy, PDF-y, zdjęcia tablicy, notatki — przeciągnij tutaj. Claude użyje ich przy lekcjach.")));
+  const newFolder = h("div", { class: "mat add folder-new", tabindex: 0, title: "Nowy folder, np. „Wejściówki” albo „Protokoły”",
+    onclick: () => folderDialog(s, kind, dir), onkeydown: (e) => e.key === "Enter" && folderDialog(s, kind, dir) },
+    h("div", { class: "thumb" }, icon("folder")),
+    h("div", { class: "meta" }, h("div", { class: "nm" }, "Nowy folder"), h("div", { class: "small muted" }, "do porządkowania materiałów")));
+  const grid = h("div", { class: "mats" }, subs.map((f) => folderTile(s, kind, f)), mats.map((m) => matTile(s, kind, m)), add, newFolder, input);
+  grid.addEventListener("dragover", (e) => { if (dragHas(e, "Files")) { e.preventDefault(); grid.classList.add("over"); } });
   grid.addEventListener("dragleave", (e) => { if (!grid.contains(e.relatedTarget)) grid.classList.remove("over"); });
-  grid.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); grid.classList.remove("over"); uploadMaterials(s.id, kind, e.dataTransfer.files); });
-  return [sec("Materiały", h("span", {}, mats.length ? plural(mats.length, "plik", "pliki", "plików") + " · " : "",
-    h("a", { href: "#", onclick: (e) => { e.preventDefault(); api("/api/open-folder", "POST", { which: "materials", subject: s.id, kind }); } }, "Otwórz folder"))), grid];
+  grid.addEventListener("drop", (e) => {
+    grid.classList.remove("over");
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault(); e.stopPropagation(); uploadMaterials(s.id, kind, e.dataTransfer.files, dir);
+  });
+  let crumbs = null;
+  if (dir) { // ścieżka: Materiały › Laby › Wejściówki — klik otwiera, upuszczenie kafelka przenosi wyżej
+    const parts = dir.split("/");
+    const crumb = (label, path, last) => {
+      const el = h(last ? "span" : "a", last ? { class: "cur" } : { href: "#", onclick: (e) => { e.preventDefault(); openMatDir(s, kind, path); } }, label);
+      if (!last) matDropTarget(el, s, kind, path);
+      return el;
+    };
+    crumbs = h("div", { class: "mat-crumbs" },
+      iconBtn("back", "Wyżej", () => openMatDir(s, kind, parentOf(dir))),
+      crumb("Materiały", "", false), parts.map((p, i) => [h("span", { class: "sep" }, "›"), crumb(p, parts.slice(0, i + 1).join("/"), i === parts.length - 1)]));
+  }
+  return [sec("Materiały", h("span", {}, all.length ? plural(all.length, "plik", "pliki", "plików") + " · " : "",
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); api("/api/open-folder", "POST", { which: "materials", subject: s.id, kind, dir }); } }, "Otwórz folder"))), crumbs, grid];
+}
+function folderTile(s, kind, f) {
+  const name = f.name.split("/").pop();
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  const open = () => openMatDir(s, kind, f.name);
+  const el = h("div", { class: "mat t-folder", title: f.name, tabindex: 0, draggable: "true", onclick: open, onkeydown: (e) => e.key === "Enter" && open(),
+    ondragstart: (e) => { e.dataTransfer.setData(MAT_DRAG, f.name); e.dataTransfer.effectAllowed = "move"; } },
+    h("div", { class: "thumb" }, h("div", { class: "glyph" }, icon("folder"), h("span", {}, "FOLDER"))),
+    h("div", { class: "meta" }, h("div", { class: "nm" }, name),
+      h("div", { class: "small muted" }, f.files ? plural(f.files, "plik", "pliki", "plików") : "pusty")),
+    h("div", { class: "mat-acts" },
+      iconBtn("move", "Przenieś do innego folderu", stop(() => moveDialog(s, kind, { name: f.name, folder: true }))),
+      iconBtn("edit", "Zmień nazwę", stop(() => renameDialog(s, kind, { name: f.name, folder: true }))),
+      iconBtn("trash", "Usuń folder", stop(() => delMaterial(s, kind, { name: f.name, folder: true, files: f.files })), "danger")));
+  matDropTarget(el, s, kind, f.name);
+  return el;
+}
+function folderDialog(s, kind, parent) {
+  const f = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    const r = await api(matApi(s.id, kind, "/folder"), "POST", { parent, name: f.name.value });
+    closeModal(); await loadClass(s.id + "/" + kind); openMatDir(s, kind, r.name);
+  } },
+    field("Nazwa folderu", h("input", { name: "name", required: true, placeholder: "np. Wejściówki, Protokoły, Kolokwium 1" }), "",
+      parent ? `Powstanie w „${parent}”.` : "Pliki przeniesiesz do niego przeciągnięciem albo przyciskiem „Przenieś”."),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, icon("folder"), "Utwórz")));
+  modal(h("h2", {}, "Nowy folder"), f);
+}
+function renameDialog(s, kind, item) {
+  const cur = item.name.split("/").pop();
+  const f = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    await api(matApi(s.id, kind, "/rename"), "POST", { name: item.name, new: f.name.value });
+    closeModal(); if (await loadClass(s.id + "/" + kind)) render(true);
+  } },
+    field(item.folder ? "Nazwa folderu" : "Nazwa pliku", h("input", { name: "name", required: true, value: cur })),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, "Zmień nazwę")));
+  modal(h("h2", {}, item.folder ? "Zmień nazwę folderu" : "Zmień nazwę pliku"), f);
+}
+function moveDialog(s, kind, item) {
+  const d = (classCache[s.id + "/" + kind] || {}).data || {};
+  const from = parentOf(item.name);
+  const opts = { "": "Materiały (główny folder)" };
+  for (const fo of d.material_folders || []) {
+    if (item.folder && (fo.name === item.name || fo.name.startsWith(item.name + "/"))) continue; // nie do siebie samego
+    opts[fo.name] = "Materiały › " + fo.name.split("/").join(" › ");
+  }
+  const f = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    let to = f.to.value;
+    if (f.fresh.value.trim()) to = (await api(matApi(s.id, kind, "/folder"), "POST", { parent: to, name: f.fresh.value })).name;
+    closeModal(); await moveMaterial(s, kind, item.name, to);
+  } },
+    field("Przenieś do", sel("to", opts, from)),
+    field("albo do nowego folderu w nim (opcjonalnie)", h("input", { name: "fresh", placeholder: "np. Wejściówki" })),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, icon("move"), "Przenieś")));
+  modal(h("h2", {}, `Przenieś „${item.name.split("/").pop()}”`), f);
+}
+async function moveMaterial(s, kind, name, to) {
+  if (parentOf(name) === to || name === to) return;
+  const r = await api(matApi(s.id, kind, "/move"), "POST", { name, to });
+  toast(`Przeniesiono do: ${to || "Materiały"}`, 3000);
+  if (await loadClass(s.id + "/" + kind)) render(true);
+  return r;
 }
 function matTile(s, kind, m) {
   const parts = m.name.split("/");
@@ -496,28 +664,35 @@ function matTile(s, kind, m) {
     : h("div", { class: "glyph" }, icon(MAT_TYPE[m.type] || "doc"), h("span", {}, m.ext.toUpperCase() || "PLIK"));
   const unread = OFFICE_TYPES.includes(m.type) && !m.text_path;
   const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
-  return h("div", { class: `mat t-${m.type}`, title: m.name, tabindex: 0, onclick: open, onkeydown: (e) => e.key === "Enter" && open() },
+  return h("div", { class: `mat t-${m.type}`, title: m.name, tabindex: 0, draggable: "true", onclick: open, onkeydown: (e) => e.key === "Enter" && open(),
+    ondragstart: (e) => { e.dataTransfer.setData(MAT_DRAG, m.name); e.dataTransfer.effectAllowed = "move"; } },
     h("div", { class: "thumb" }, thumb),
     h("div", { class: "meta" },
       h("div", { class: "nm" }, file),
-      h("div", { class: "small muted" }, [parts.join("/") || null, fmtSize(m.size), shortDate(m.mtime)].filter(Boolean).join(" · ")),
+      h("div", { class: "small muted" }, [fmtSize(m.size), shortDate(m.mtime)].filter(Boolean).join(" · ")),
       unread ? h("span", { class: "pill warn", title: "Claude nie czyta starych plików Office (.ppt, .doc, .xls). Zapisz jako PDF albo .pptx/.docx." }, "Claude nie przeczyta") : null),
     h("div", { class: "mat-acts" },
       iconBtn("external", "Otwórz w programie (np. PowerPoint, Word)", stop(() => openSys(false))),
-      iconBtn("folder", "Pokaż w folderze", stop(() => openSys(true))),
+      iconBtn("open", "Pokaż w Eksploratorze", stop(() => openSys(true))),
+      iconBtn("move", "Przenieś do folderu", stop(() => moveDialog(s, kind, m))),
+      iconBtn("edit", "Zmień nazwę", stop(() => renameDialog(s, kind, m))),
       iconBtn("trash", "Usuń", stop(() => delMaterial(s, kind, m)), "danger")));
 }
-async function uploadMaterials(sid, kind, files) {
+async function uploadMaterials(sid, kind, files, dir = "") {
   if (!files || !files.length) return;
   const fd = new FormData();
   for (const f of files) fd.append("files", f, f.name);
+  fd.append("dir", dir);
   toast(`Dodaję ${plural(files.length, "materiał", "materiały", "materiałów")}…`, 60000);
   const r = await api(matApi(sid, kind), "POST", fd);
-  toast(`Dodano ${plural(r.saved.length, "materiał", "materiały", "materiałów")} do: ${subjName(sid)} · ${kindName(sid, kind)}`, 5000);
+  toast(`Dodano ${plural(r.saved.length, "materiał", "materiały", "materiałów")} do: ${subjName(sid)} · ${kindName(sid, kind)}${dir ? " › " + dir.split("/").join(" › ") : ""}`, 5000);
   if (await loadClass(sid + "/" + kind)) render(true);
 }
 async function delMaterial(s, kind, m) {
-  if (!(await ask("Usunąć materiał?", `„${m.name}” zniknie z listy. Plik nie jest kasowany na stałe — trafi do kosza StudyFlow (folder .studyflow/kosz).`, "Usuń", true))) return;
+  const ok = m.folder
+    ? await ask("Usunąć folder?", `Folder „${m.name}”${m.files ? " razem z " + plural(m.files, "plikiem", "plikami", "plikami") : ""} zniknie z listy. Nic nie jest kasowane na stałe — trafi do kosza StudyFlow (folder .studyflow/kosz).`, "Usuń folder", true)
+    : await ask("Usunąć materiał?", `„${m.name}” zniknie z listy. Plik nie jest kasowany na stałe — trafi do kosza StudyFlow (folder .studyflow/kosz).`, "Usuń", true);
+  if (!ok) return;
   await api(matApi(s.id, kind, "/delete"), "POST", { name: m.name });
   if (await loadClass(s.id + "/" + kind)) render(true);
 }
@@ -1039,28 +1214,36 @@ function remoteCard() {
     h("div", { class: "row wide" },
       btn("Otwórz rozmowę teraz", () => api("/api/claude/chat", "POST").then((r) => toast(`Otworzyłem rozmowę „${r.name}” — na telefonie: Claude → Code`, 7000)), "sm", "chat"),
       btn("Claude na telefonie…", phoneDialog, "ghost sm", "phone")),
-    h("div", { class: "wide" }, toggle("tailnet_site", !!st.tailnet_site, "Udostępniaj stronę nauki w Tailnet",
-      "Spis treści, przedmioty, lekcje i materiały otworzysz na telefonie przez Tailscale — tylko na Twoich urządzeniach, nie w internecie. Włącza się przy każdym otwarciu projektu, działa, dopóki okno jest otwarte.")));
-  f.tailnet_site.addEventListener("change", async (e) => {
-    await api("/api/settings", "POST", { tailnet_site: e.target.checked });
-    await api(e.target.checked ? "/api/tailnet/start" : "/api/tailnet/stop", "POST");
+    h("div", { class: "wide" }, toggle("tailnet_panel", !!st.tailnet_panel, "Panel sterowania w Tailnet",
+      "Strona na telefon z listą przedmiotów i form zajęć: przycisk „Obudź” otwiera na komputerze rozmowę Claude z Remote Control dla wybranego przedmiotu albo zajęć. Tylko dla Ciebie (Twoje konto Tailscale), nie w internecie. Włącza się przy każdym starcie StudyFlow.")),
+    h("div", { class: "wide" }, toggle("tailnet_site", !!st.tailnet_site, "Strona nauki w Tailnet",
+      "Spis treści, przedmioty, lekcje i materiały otworzysz na telefonie przez Tailscale — tylko na Twoich urządzeniach, nie w internecie. Włącza się przy każdym starcie StudyFlow, działa, dopóki okno jest otwarte.")),
+    S.winstart && S.winstart.available ? h("div", { class: "wide" }, toggle("winstart", !!S.winstart.on, "Uruchamiaj StudyFlow po zalogowaniu do Windows",
+      "Po włączeniu komputera StudyFlow sam otworzy ten projekt — razem z włączonymi wyżej stronami w Tailnet. Skrót w Autostarcie Windows, bez uprawnień administratora."
+      + (S.winstart.project && !S.winstart.on ? ` Teraz uruchamia się inny projekt — włączenie przestawi na ten.` : ""))) : null);
+  f.tailnet_panel.addEventListener("change", (e) => tailnetToggle("panel", e.target.checked));
+  f.tailnet_site.addEventListener("change", (e) => tailnetToggle("site", e.target.checked));
+  if (f.winstart) f.winstart.addEventListener("change", async (e) => {
+    const r = await api("/api/winstart", "POST", { on: e.target.checked });
+    toast(r.on ? "StudyFlow będzie się uruchamiać po zalogowaniu do Windows" : "StudyFlow nie uruchomi się sam po zalogowaniu", 5000);
     refresh();
   });
-  return h("div", { class: "card stack" }, f, tailnetStatus(st.tailnet_site));
+  return h("div", { class: "card stack" }, f, tailnetStatus("panel", st.tailnet_panel), tailnetStatus("site", st.tailnet_site));
 }
-function tailnetStatus(wanted) {
-  const t = S.tailnet || {};
-  if (t.busy) return statusRow(true, "Włączam stronę w Tailnet…", null, "loader");
+function tailnetStatus(which, wanted) {
+  const t = (which === "panel" ? S.tailnet_panel : S.tailnet) || {};
+  const what = which === "panel" ? "Panel sterowania" : "Strona nauki";
+  if (t.busy) return statusRow(true, `${what}: włączam w Tailnet…`, null, "loader");
   if (t.active) return h("div", { class: "stack", style: "gap:8px" },
-    statusRow(true, "Strona nauki jest w Tailnet", t.url),
+    statusRow(true, `${what} jest w Tailnet`, t.url),
     h("div", { class: "row" }, btn("Kopiuj link", () => copyText(t.url), "sm", "doc"), h("a", { class: "btn ghost sm", href: t.url, target: "_blank", rel: "noopener" }, icon("external"), "Otwórz")));
   if (t.error) return h("div", { class: "note warn" }, icon("alert"), h("div", { class: "stack", style: "gap:8px" },
     h("div", {}, t.error),
     t.fix ? h("div", { class: "row" }, t.fix.startsWith("http") ? h("a", { href: t.fix, target: "_blank", rel: "noopener" }, t.fix)
       : [h("code", {}, t.fix), btn("Kopiuj", () => copyText(t.fix), "ghost sm")]) : null,
     t.fix && !t.fix.startsWith("http") ? h("div", { class: "small muted" }, "Uruchom to w PowerShell otwartym jako administrator (prawy klik → „Uruchom jako administrator”). Usuwa wszystkie ręczne udostępnienia „tailscale serve” na tym komputerze.") : null,
-    h("div", {}, btn("Spróbuj ponownie", () => api("/api/tailnet/start", "POST").then(refresh), "sm", "refresh"))));
-  return wanted ? statusRow(false, "Strona w Tailnet jest wyłączona", "Kliknij przełącznik ponownie albo uruchom ponownie projekt.") : null;
+    h("div", {}, btn("Spróbuj ponownie", () => api("/api/tailnet/start", "POST", { which }).then(refresh), "sm", "refresh"))));
+  return wanted ? statusRow(false, `${what} w Tailnet jest wyłączona`, "Kliknij przełącznik ponownie albo uruchom ponownie projekt.") : null;
 }
 function shareDialog(s) {
   const t = S.tailnet || {};
@@ -1069,7 +1252,7 @@ function shareDialog(s) {
       h("p", { class: "lead" }, "Spis treści przedmiotu, lekcje i materiały możesz otwierać na telefonie przez Tailscale — tylko na Twoich urządzeniach."),
       t.error ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, t.error, " Szczegóły: Ustawienia → Telefon i Tailnet.")) : null,
       acts(btn("Anuluj", closeModal, "ghost"), btn("Włącz udostępnianie", async () => {
-        await api("/api/settings", "POST", { tailnet_site: true }); await api("/api/tailnet/start", "POST");
+        await api("/api/tailnet/toggle", "POST", { which: "site", on: true });
         closeModal(); toast("Włączam… za chwilę kliknij „Na telefon” jeszcze raz.", 6000); refresh(); }, "primary", "phone")));
     return;
   }
@@ -1127,34 +1310,60 @@ function renderActivity() {
 
 // ================================================================= PASEK BOCZNY: strona w Tailnet
 // jeden przycisk: włącza stronę albo przeładowuje (zdejmuje adres i lokalny serwer, potem stawia od nowa)
-async function tailnetReload() {
-  const t = S.tailnet || {};
+// Pasek boczny: dwie strony w Tailnet — panel sterowania (budzenie rozmów Claude) i strona nauki.
+// Przełącznik zapisuje wybór w ustawieniach projektu, więc strona włącza się sama przy każdym starcie StudyFlow.
+const TS_ROWS = [
+  { which: "panel", title: "Panel sterowania", state: "tailnet_panel", setting: "tailnet_panel" },
+  { which: "site", title: "Strona w Tailnet", state: "tailnet", setting: "tailnet_site" },
+];
+async function tailnetReload(which = "site") {
+  const row = TS_ROWS.find((r) => r.which === which);
+  const t = S[row.state] || {};
   if (t.busy) return;
-  S.tailnet = { ...t, busy: true, reloading: !!t.active, error: "" }; renderTailnet();
-  try { await api("/api/tailnet/restart", "POST"); } catch { /* komunikat pokazał api() */ }
+  S[row.state] = { ...t, busy: true, reloading: !!t.active, error: "" }; renderTailnet();
+  try { await api("/api/tailnet/restart", "POST", { which }); } catch { /* komunikat pokazał api() */ }
+  refresh();
+}
+async function tailnetToggle(which, on) {
+  const row = TS_ROWS.find((r) => r.which === which);
+  S.data.settings[row.setting] = on;
+  S[row.state] = { ...(S[row.state] || {}), busy: on, active: false, error: "" }; renderTailnet();
+  try {
+    await api("/api/tailnet/toggle", "POST", { which, on });
+    toast(on ? `${row.title}: włączam — będzie się włączać przy każdym starcie StudyFlow` : `${row.title}: wyłączona (zapamiętane)`, 4000);
+  } catch { /* komunikat pokazał api() */ }
   refresh();
 }
 function renderTailnet() {
   const box = document.getElementById("tailnet-box");
   if (!box || !S.project) return;
-  const t = S.tailnet || {};
-  const st = t.busy ? "busy" : t.active ? "on" : t.error ? "err" : "off";
+  const rows = TS_ROWS.map((r) => {
+    const t = S[r.state] || {};
+    const st = t.busy ? "busy" : t.active ? "on" : t.error ? "err" : "off";
+    return { ...r, t, st, on: !!S.data.settings[r.setting] || st === "on" || st === "busy" };
+  });
+  const sig = JSON.stringify(rows.map((r) => [r.st, r.on, r.t.url, r.t.error, !!r.t.reloading]));
+  if (box.dataset.sig === sig) return; // bez podmiany przycisków co 2 s (kliknięcie nie ginie)
+  box.dataset.sig = sig;
+  box.replaceChildren(...rows.map(tailnetRow));
+}
+function tailnetRow({ which, title, t, st, on }) {
   const sub = {
     busy: h("span", {}, t.reloading ? "Przeładowuję…" : "Włączam…"),
     on: h("span", {}, "Działa · ", h("a", { href: "#", title: t.url, onclick: (e) => { e.preventDefault(); copyText(t.url); } }, "kopiuj link")),
     err: h("span", {}, "Błąd · ", h("a", { href: "#ustawienia", title: t.error }, "szczegóły")),
     off: h("span", {}, "Wyłączona"),
   }[st];
-  const label = st === "on" ? "Przeładuj stronę w Tailnet" : "Włącz stronę w Tailnet";
-  const sig = JSON.stringify([st, t.url, t.error, !!t.reloading]);
-  if (box.dataset.sig === sig) return; // bez podmiany przycisku co 2 s (kliknięcie nie ginie)
-  box.dataset.sig = sig;
-  box.dataset.st = st;
-  box.replaceChildren(
+  const label = on ? `Wyłącz: ${title}` : `Włącz: ${title} (będzie się włączać przy każdym starcie)`;
+  const sw = h("label", { class: "ts-sw", title: label },
+    h("input", { type: "checkbox", checked: on, disabled: st === "busy", "aria-label": label, onchange: (e) => tailnetToggle(which, e.target.checked) }),
+    h("span", {}));
+  const again = st === "on" ? "Przeładuj (zdejmuje adres i stawia od nowa)" : st === "err" ? "Spróbuj ponownie" : null;
+  return h("div", { class: "ts-row", "data-st": st },
     h("span", { class: "ts-dot" }),
-    h("div", { class: "ts-txt" }, h("div", { class: "ts-t" }, "Strona w Tailnet"), h("div", { class: "ts-s" }, sub)),
-    h("button", { type: "button", class: "btn ghost icon sm ts-btn", title: label, "aria-label": label, disabled: st === "busy", onclick: tailnetReload },
-      icon(st === "busy" ? "loader" : st === "on" ? "refresh" : "play", st === "busy" ? "spin" : "")));
+    h("div", { class: "ts-txt" }, h("div", { class: "ts-t" }, title), h("div", { class: "ts-s" }, sub)),
+    again ? h("button", { type: "button", class: "btn ghost icon sm ts-btn", title: again, "aria-label": again, onclick: () => tailnetReload(which) }, icon("refresh")) : null,
+    sw);
 }
 
 // ================================================================= RENDER + PĘTLA
@@ -1165,7 +1374,7 @@ function parseRoute() {
   return { view: VIEWS[view] ? view : "dzis", args: rest.map((x) => { try { return decodeURIComponent(x); } catch { return x; } }), raw };
 }
 function stateSig() {
-  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status),
+  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.tailnet_panel, S.winstart, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status),
     ENGINE && [ENGINE.installed, ENGINE.models, ENGINE.diarization_ready, ENGINE.error], CLAUDE && CLAUDE.installed]);
 }
 function render(force) {
@@ -1190,7 +1399,7 @@ function render(force) {
   if (left && S.receive.active) left.textContent = leftText();
 
   const main = document.getElementById("main");
-  const sig = stateSig();
+  const sig = stateSig() + (r.view === "dzis" ? "|" + nowMinOfDay() : ""); // „Dziś”: co minutę (trwa / przerwa / za ile)
   const same = rendered.key === r.raw;
   if (!force && same && (r.view === "czytaj" || rendered.sig === sig)) return;
   if (!force && same) {
@@ -1241,7 +1450,7 @@ document.addEventListener("drop", (e) => {
   if (recs.length) upload(recs);
   if (!other.length) return;
   const box = document.querySelector("[data-class]");
-  if (box) { const [sid, kind] = box.dataset.class.split("/"); uploadMaterials(sid, kind, other); }
+  if (box) { const [sid, kind] = box.dataset.class.split("/"); uploadMaterials(sid, kind, other, matDir[box.dataset.class] || ""); }
   else toast("To nie są nagrania. Materiały (PDF, slajdy, zdjęcia) dodasz w zakładce przedmiotu.", 6000);
 });
 // lekcje robione ręcznie w rozmowie z Claude: odśwież listę lekcji w widoku przedmiotu

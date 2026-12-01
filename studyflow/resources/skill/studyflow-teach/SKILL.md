@@ -57,6 +57,9 @@ w wersji prowadzącego).
   (podfoldery w nazwie są zastąpione przez `__`). Rysunków i wykresów tam nie ma — jeśli są ważne, napisz to.
 - Starych formatów (`.ppt`, `.doc`, `.xls`) i archiwów nie przeczytasz — wspomnij w podsumowaniu, żeby
   student zapisał je jako PDF.
+- Student może rozkładać materiały do podfolderów (np. na laboratoriach `Wejściówki/` i `Protokoły/`).
+  Nazwa folderu mówi, do czego służy materiał — np. lekcja przed wejściówką opiera się na `Wejściówki/`,
+  a pomoc przy sprawozdaniu na `Protokoły/`.
 - Dopasuj materiały do zajęć po dacie w nazwie pliku, po temacie lub po treści transkrypcji
   („jak na slajdzie 12…”). Gdy materiał wykracza poza nagrane zajęcia, wykorzystaj go do uzupełnienia
   lekcji lub ćwiczeń, ale zaznacz, co pochodzi tylko z materiałów.

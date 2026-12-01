@@ -13,13 +13,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from . import (__version__, backup, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
-               tailnet, workspace)
+               tailnet, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
                     TERMINOLOGY, default_forms, get_store, new_id, next_semester_code, normalize_semester_code,
@@ -46,8 +46,10 @@ def _autostart(store):
     Żadna z nich nie wysyła poleceń do Claude — tokeny zużywa dopiero Twoja wiadomość albo „Zrób lekcje”."""
     st = store.settings
     proj = active_project()
+    if st.get("tailnet_panel") and proj:
+        tailnet.panel.start(store.root, proj["id"])
     if st.get("tailnet_site") and proj:
-        tailnet.start(store.root, proj["id"])
+        tailnet.site.start(store.root, proj["id"])
     if st.get("autostart_chat"):
         try:
             claude_tools.autostart(st["autostart_chat"])
@@ -85,7 +87,8 @@ async def lifespan(_app: FastAPI):
     jobs.on_change(lambda: schedule_rebuild(2.0))
     yield
     importer.watcher.stop()
-    tailnet.stop()
+    for share in tailnet.SHARES.values():
+        share.stop()
 
 
 app = FastAPI(title="StudyFlow", version=__version__, lifespan=lifespan)
@@ -149,6 +152,7 @@ def state() -> dict[str, Any]:
         "receive": importer.watcher.receive_status(),
         "today": today.isoformat(),
         "today_classes": schedule.classes_on(today, data),
+        "next_classes": _next_classes(data, today),
         "holidays": _holidays_for(data, today) if data["settings"].get("polish_holidays", True) else [],
         "event_kinds": EVENT_KINDS,
         "langs": LANGS,
@@ -156,10 +160,22 @@ def state() -> dict[str, Any]:
         "palette": PALETTE,
         "drop_folder": str(store.root / "_wrzuc_nagrania"),
         "receive_folder": str(store.receive_folder()),
-        "tailnet": tailnet.state(),
+        "tailnet": tailnet.site.state(),
+        "tailnet_panel": tailnet.panel.state(),
+        "winstart": _winstart_state(),
         "site_repo": publish.saved_remote(store),
         "session_name": claude_tools.session_name(),
     }
+
+
+def _next_classes(data: dict, today: date) -> dict | None:
+    """Najbliższy kolejny dzień z zajęciami (Dziś → „gdy dziś już nic nie zostało”); szukamy do 2 tygodni naprzód."""
+    for i in range(1, 15):
+        d = today + timedelta(days=i)
+        classes = schedule.classes_on(d, data)
+        if classes:
+            return {"date": d.isoformat(), "classes": classes}
+    return None
 
 
 def _holidays_for(data: dict, today: date) -> list[dict]:
@@ -609,7 +625,7 @@ def save_settings(item: dict = Body(...)):
         st = d["settings"]
         for k in ("study_language", "terminology", "class_language", "auto_transcribe", "receive_folder",
                   "receive_minutes", "keep_originals", "match_tolerance_min", "polish_holidays",
-                  "backup_recordings", "tailnet_site", "site_repo"):
+                  "backup_recordings", "tailnet_site", "tailnet_panel", "site_repo"):
             if k in item:
                 st[k] = item[k]
         if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
@@ -799,29 +815,79 @@ def claude_chat():
         raise HTTPException(400, str(e)) from None
 
 
-# ------------------------------------------------------------------ strona nauki w Tailscale
+# ------------------------------------------------------------------ strony w Tailscale: strona nauki i panel sterowania
+TAILNET_SETTING = {"site": "tailnet_site", "panel": "tailnet_panel"}
 
-@app.post("/api/tailnet/start")
-def tailnet_start():
+
+def _share(item: dict | None):
+    which = (item or {}).get("which") or "site"
+    if which not in tailnet.SHARES:
+        raise HTTPException(400, "Nieznana strona")
+    return tailnet.SHARES[which]
+
+
+def _project_id() -> str:
     proj = active_project()
     if not proj:
         raise HTTPException(400, "Najpierw otwórz projekt")
-    tailnet.start_async(get_store().root, proj["id"])
-    return tailnet.state()
+    return proj["id"]
+
+
+@app.post("/api/tailnet/start")
+def tailnet_start(item: dict = Body(default={})):
+    share = _share(item)
+    share.start_async(get_store().root, _project_id())
+    return share.state()
 
 
 @app.post("/api/tailnet/restart")
-def tailnet_restart():
-    proj = active_project()
-    if not proj:
-        raise HTTPException(400, "Najpierw otwórz projekt")
-    tailnet.restart_async(get_store().root, proj["id"])
-    return tailnet.state()
+def tailnet_restart(item: dict = Body(default={})):
+    share = _share(item)
+    share.restart_async(get_store().root, _project_id())
+    return share.state()
 
 
 @app.post("/api/tailnet/stop")
-def tailnet_stop():
-    return tailnet.stop()
+def tailnet_stop(item: dict = Body(default={})):
+    return _share(item).stop()
+
+
+@app.post("/api/tailnet/toggle")
+def tailnet_toggle(item: dict = Body(...)):
+    """Przełącznik na pasku bocznym: zapisuje wybór (włącza się sam przy każdym starcie) i od razu włącza/wyłącza."""
+    share, on = _share(item), bool(item.get("on"))
+    store = get_store()
+    pid = _project_id()
+    store.update(lambda d: d["settings"].__setitem__(TAILNET_SETTING[share.key], on))
+    if on:
+        share.start_async(store.root, pid)
+    else:
+        share.stop()
+    return share.state()
+
+
+# ------------------------------------------------------------------ uruchamianie po zalogowaniu do Windows
+def _winstart_state() -> dict:
+    if not winapp.IS_WINDOWS:
+        return {"available": False, "on": False, "project": None}
+    try:
+        pid = winapp.autostart_project()
+    except OSError:
+        pid = None
+    proj = active_project()
+    return {"available": True, "on": bool(proj) and pid == proj["id"], "project": pid}
+
+
+@app.post("/api/winstart")
+def set_winstart(item: dict = Body(...)):
+    if not winapp.IS_WINDOWS:
+        raise HTTPException(400, "Dostępne tylko w Windows")
+    pid = _project_id()
+    try:
+        winapp.set_autostart(pid if item.get("on") else None)
+    except OSError as e:
+        raise HTTPException(500, f"Nie udało się zapisać skrótu w Autostarcie: {e}") from None
+    return _winstart_state()
 
 
 @app.post("/api/claude/lesson")
@@ -914,6 +980,7 @@ def open_folder(item: dict = Body(default={})):
         target = backup.folder()
     elif item.get("which") == "materials" and store.has_form(item.get("subject", ""), item.get("kind", "")):
         target = workspace.ensure_class(store, item["subject"], item["kind"]) / materials.MATERIALS_DIR
+        target = materials.resolve_dir(target, item.get("dir") or "") or target  # otwarty folder w materiałach
     target.mkdir(parents=True, exist_ok=True)
     _system_open(target)
     return {"ok": True, "path": str(target)}
@@ -939,12 +1006,44 @@ def _materials_dir(sid: str, kind: str) -> Path:
 
 
 @app.post("/api/class/{sid}/{kind}/materials")
-async def materials_upload(sid: str, kind: str, files: list[UploadFile] = File(...)):
+async def materials_upload(sid: str, kind: str, files: list[UploadFile] = File(...), dir: str = Form("")):  # noqa: A002
     base = _materials_dir(sid, kind)
     workspace.ensure_class(get_store(), sid, kind)
-    saved = [materials.save(base, f.filename or "material", f.file).name for f in files]
+    try:
+        saved = [materials.save(base, f.filename or "material", f.file, dir).name for f in files]
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
     schedule_rebuild()
     return {"saved": saved}
+
+
+def _materials_op(fn, *args):
+    try:
+        out = fn(*args)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except OSError as e:  # np. plik otwarty w innym programie
+        raise HTTPException(409, f"Nie udało się: {e.strerror or e}") from None
+    schedule_rebuild()
+    return {"name": out}
+
+
+@app.post("/api/class/{sid}/{kind}/materials/folder")
+def materials_folder(sid: str, kind: str, item: dict = Body(...)):
+    """Nowy folder w materiałach (np. „Wejściówki”, „Protokoły”)."""
+    base = _materials_dir(sid, kind)
+    workspace.ensure_class(get_store(), sid, kind)
+    return _materials_op(materials.make_folder, base, item.get("parent", ""), item.get("name", ""))
+
+
+@app.post("/api/class/{sid}/{kind}/materials/move")
+def materials_move(sid: str, kind: str, item: dict = Body(...)):
+    return _materials_op(materials.move, _materials_dir(sid, kind), item.get("name", ""), item.get("to", ""))
+
+
+@app.post("/api/class/{sid}/{kind}/materials/rename")
+def materials_rename(sid: str, kind: str, item: dict = Body(...)):
+    return _materials_op(materials.rename, _materials_dir(sid, kind), item.get("name", ""), item.get("new", ""))
 
 
 @app.post("/api/class/{sid}/{kind}/materials/open")
@@ -963,7 +1062,7 @@ def materials_open(sid: str, kind: str, item: dict = Body(...)):
 @app.post("/api/class/{sid}/{kind}/materials/delete")
 def materials_delete(sid: str, kind: str, item: dict = Body(...)):
     if not materials.delete(get_store(), _materials_dir(sid, kind), item.get("name", "")):
-        raise HTTPException(404, "Nie ma takiego pliku")
+        raise HTTPException(404, "Nie ma takiego pliku ani folderu")
     schedule_rebuild()
     return {"ok": True}
 
@@ -1009,6 +1108,7 @@ def class_info(sid: str, kind: str):
         "course": _course_api(info["course"], base),
         "toc": f"{base}/{info['toc']}" if info["toc"] else None,
         "materials": materials.list_materials(store, sid, kind),
+        "material_folders": materials.list_folders(materials.folder(store, sid, kind)),
         "page":f"{base}/index.html" if (store.class_dir(sid, kind) / "index.html").exists() else None,
     }
 

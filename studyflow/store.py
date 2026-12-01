@@ -63,6 +63,7 @@ DEFAULT_DATA: dict[str, Any] = {
         "backup_recordings": False,   # kopie zapasowe także z nagraniami (dużo miejsca)
         "autostart_chat": "",         # przy otwarciu projektu: "" | "chat" (rozmowa) | "server" (Remote Control)
         "tailnet_site": False,        # przy otwarciu projektu: strona nauki w sieci Tailscale
+        "tailnet_panel": False,       # przy otwarciu projektu: panel sterowania (budzenie rozmów Claude) w Tailscale
         "site_repo": "",              # repozytorium GitHub strony do hostowania („Zaktualizuj układ stron”)
         "engine": {
             "model": "large-v3",

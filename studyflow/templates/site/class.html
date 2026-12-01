@@ -77,7 +77,7 @@
 <h2>Materiały z zajęć</h2>
 {% if cd.materials %}
 <ol class="toc">
-  {% for m in cd.materials %}<li><span class="num">{{ m.ext|upper }}</span><span class="grow"><a href="materialy/{{ m.name|urlencode }}">{{ m.name }}</a></span></li>{% endfor %}
+  {% for m in cd.materials|sort(attribute="name") %}<li><span class="num">{{ m.ext|upper }}</span><span class="grow"><a href="materialy/{{ m.name|urlencode }}">{{ m.name }}</a></span></li>{% endfor %}
 </ol>
 {% else %}<p class="empty">Wrzuć slajdy, PDF-y lub zdjęcia tablicy do folderu <code>materialy</code> albo w aplikacji StudyFlow.</p>{% endif %}
 

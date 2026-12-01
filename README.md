@@ -106,12 +106,20 @@ W **Ustawieniach → Telefon i Tailnet** wybierasz, co ma się samo włączać p
 - **Rozmowa z Claude z Remote Control** — okno konsoli z Claude w folderze nauki, widoczne też w aplikacji
   Claude na telefonie (Code). Albo serwer Remote Control, z którego zaczynasz nowe rozmowy na telefonie.
   Jeśli taka rozmowa już działa (np. z poprzedniego otwarcia), druga się nie otworzy.
+- **Panel sterowania w Tailnet** — strona na telefon z listą przedmiotów i ich form zajęć. Przycisk **„Obudź”**
+  otwiera na komputerze rozmowę Claude z Remote Control dla całej nauki, całego przedmiotu albo jednej formy
+  zajęć (np. Fizyka · Laby) — od razu widoczną w aplikacji Claude → Code. Przy każdej pozycji widać, czy rozmowa
+  już działa (drugie okno się nie otworzy). Panel wpuszcza tylko właściciela komputera w Tailscale (Twoje konto);
+  inni użytkownicy tailnetu dostają „Brak dostępu”. Samo obudzenie nie zużywa tokenów.
 - **Strona nauki w Tailnet** — spis treści, przedmioty, lekcje i materiały pod adresem
-  `https://<komputer>.<tailnet>.ts.net:8443/` (kolejne projekty: 8444, 8445…), tylko na Twoich urządzeniach
+  `https://<komputer>.<tailnet>.ts.net:8443/` (kolejne strony i projekty: 8444, 8445…), tylko na Twoich urządzeniach
   w sieci Tailscale, nie w internecie. Linki do konkretnego przedmiotu: przycisk **„Na telefon”** w jego zakładce.
-  Działa, dopóki okno projektu jest otwarte. Bez wchodzenia w Ustawienia: kafelek **„Strona w Tailnet”** na dole
-  paska bocznego pokazuje stan (działa / wyłączona / błąd), włącza stronę jednym kliknięciem, a gdy działa —
-  **przeładowuje** ją (zdejmuje adres i stawia od nowa) i kopiuje link. Pliki wewnętrzne (`studyflow.json`, `.studyflow`, `.claude`) nie są udostępniane.
+  Pliki wewnętrzne (`studyflow.json`, `.studyflow`, `.claude`) nie są udostępniane.
+- Obie strony działają, dopóki okno projektu jest otwarte. Na dole paska bocznego każda ma swój wiersz ze stanem
+  (działa / wyłączona / błąd), **przełącznikiem** i — gdy działa — przyciskiem **przeładuj** (zdejmuje adres i stawia
+  od nowa) oraz „kopiuj link”. Przełącznik jest zapamiętany: włączona strona włącza się sama przy każdym starcie StudyFlow.
+- **Uruchamiaj StudyFlow po zalogowaniu do Windows** — po restarcie komputera StudyFlow sam otwiera ten projekt
+  (razem z włączonymi stronami w Tailnet). To skrót w Autostarcie (`shell:startup`), bez uprawnień administratora.
   Jeśli Tailscale prosi o administratora: masz ręcznie udostępniony folder (`tailscale serve <folder>`) —
   usuń go raz poleceniem `tailscale serve reset` w PowerShell uruchomionym jako administrator.
 
