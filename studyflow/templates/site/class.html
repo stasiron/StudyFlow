@@ -7,7 +7,7 @@
   <div class="kicker">{{ subject.name }} · {{ form_name(subject.id, kind) }}</div>
   <h1>{{ c.title if c and c.title else 'Spis lekcji' }}</h1>
   {% if c and c.subtitle %}<p class="subtitle">{{ c.subtitle }}</p>{% endif %}
-  <div class="meta">{% if c and c.total %}{{ c.ready }} z {{ c.total }} lekcji gotowe · {% else %}{{ cd.lessons|length|lekcje }} · {% endif %}{{ cd.materials|length }} materiałów{% for p in plan %} · {{ weekdays[p.weekday] }} {{ p.start }}–{{ p.end }}{% endfor %}</div>
+  <div class="meta">{% if c and c.total %}{{ c.ready }} z {{ c.total }} lekcji gotowe · {% else %}{{ cd.lessons|length|lekcje }}{% endif %}{% if not public %} · {{ cd.materials|length }} materiałów{% endif %}{% for p in plan %} · {{ weekdays[p.weekday] }} {{ p.start }}–{{ p.end }}{% endfor %}</div>
 </header>
 
 {% if c and c.error %}
@@ -34,7 +34,7 @@
     {% endfor %}
   </ol>
   {% endfor %}
-  {% if c.next %}
+  {% if c.next and not public %}
   <div class="ask"><span class="box-title">Następna lekcja</span>
     Lekcja {{ c.next.n }} („{{ c.next.title }}”) powstanie, gdy o nią poprosisz: w StudyFlow → {{ subject.name }} → <em>Zrób lekcję {{ c.next.n }}</em>.
     Napisz tam, jak poszła poprzednia (wynik quizu, co było niejasne) — Claude dopasuje do tego kolejną lekcję.
@@ -48,14 +48,21 @@
   {% for l in cd.extra_lessons %}<li><span class="num">{{ l.source_date[8:10] }}.{{ l.source_date[5:7] }}</span><span class="grow"><a href="lessons/{{ l.file }}">{{ l.title }}</a></span></li>{% endfor %}
 </ol>
 {% elif not (c and c.lessons) %}
-<p class="empty">Jeszcze nie ma lekcji. W StudyFlow kliknij „Zrób lekcje” — Claude najpierw ułoży plan kursu, a potem przygotuje pierwszą lekcję.</p>
+<p class="empty">Jeszcze nie ma lekcji.{% if not public %} W StudyFlow kliknij „Zrób lekcje” — Claude najpierw ułoży plan kursu, a potem przygotuje pierwszą lekcję.{% endif %}</p>
 {% endif %}
-{% if cd.toc %}<p class="links"><a href="{{ cd.toc }}">Spis lekcji ułożony w rozmowie z Claude →</a></p>{% endif %}
+{% if cd.toc %}<p class="links"><a href="{{ cd.toc }}">{{ 'Spis lekcji →' if public else 'Spis lekcji ułożony w rozmowie z Claude →' }}</a></p>{% endif %}
 
 {% if cd.refs %}
 <h2>Ściągi i słowniczek</h2>
 <ol class="toc">
   {% for r in cd.refs %}<li><span class="num">Ściąga</span><span class="grow"><a href="reference/{{ r.file }}">{{ r.title }}</a></span></li>{% endfor %}
+</ol>
+{% endif %}
+
+{% if extra %}
+<h2>Inne strony</h2>
+<ol class="toc">
+  {% for x in extra %}<li><span class="num">Strona</span><span class="grow"><a href="{{ x.href }}">{{ x.title }}</a></span></li>{% endfor %}
 </ol>
 {% endif %}
 
@@ -66,6 +73,7 @@
 </ol>
 {% endif %}
 
+{% if not public %}
 <h2>Materiały z zajęć</h2>
 {% if cd.materials %}
 <ol class="toc">
@@ -90,4 +98,5 @@
 {% endfor %}
 </ol>
 {% if not ns.any %}<p class="empty">Jeszcze nie ma nagrań. Wrzuć nagranie w StudyFlow.</p>{% endif %}
+{% endif %}
 {% endblock %}

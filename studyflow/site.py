@@ -172,12 +172,13 @@ def _course_js(course: dict | None) -> str:
             + json.dumps({"lessons": lessons}, ensure_ascii=False) + ";\n")
 
 
-def class_data(store: Store, data: dict, sid: str, kind: str) -> dict[str, Any]:
+def class_data(store: Store, data: dict, sid: str, kind: str, public: bool = False) -> dict[str, Any]:
+    """public=True: wersja do hostowania (publish.py) — bez nagrań, transkrypcji i materiałów."""
     folder = store.class_dir(sid, kind)
     lessons = sorted((_html_info(p) for p in (folder / "lessons").glob("*.html")), key=lambda x: x["file"])
     refs = sorted((_html_info(p) for p in (folder / "reference").glob("*.html")), key=lambda x: x["file"])
     days: dict[str, dict] = defaultdict(lambda: {"recordings": [], "lessons": []})
-    for r in data["recordings"]:
+    for r in [] if public else data["recordings"]:
         if r.get("subject") == sid and r.get("kind") == kind and r.get("start"):
             d = r["start"][:10]
             item = dict(r)
@@ -196,8 +197,8 @@ def class_data(store: Store, data: dict, sid: str, kind: str) -> dict[str, Any]:
     return {
         "lessons": lessons, "refs": refs, "days": ordered, "course": course,
         "extra_lessons": [x for x in lessons if x["file"] not in in_course],
-        "materials": materials.list_materials(store, sid, kind) if folder.exists() else [],
-        "has_mission": (folder / "MISSION.md").exists(),
+        "materials": materials.list_materials(store, sid, kind) if folder.exists() and not public else [],
+        "has_mission": (folder / "MISSION.md").exists() and not public,
         "toc": TOC_FILE if (folder / TOC_FILE).exists() else None,  # własny spis lekcji (np. ułożony z Claude)
         "exists": folder.exists(),
     }
@@ -208,9 +209,18 @@ def _sem_order(code: str) -> int:
     return p[1] * 2 + (p[0] == "L") if p else -1
 
 
-def rebuild(store: Store | None = None) -> None:
+def rebuild(store: Store | None = None, out: Path | None = None, public: bool = False,
+            extra: dict[str, list[dict]] | None = None) -> None:
+    """Strony nauki w folderze projektu. Z out= zapisuje je do innego folderu (ta sama struktura) —
+    tak powstaje wersja do hostowania (publish.py, z public=True). extra: strony spoza spisu do dopisania
+    ({"przedmioty/fiz/wyklad": [{"href", "title"}], "": [...] — strona główna})."""
+    extra = extra or {}
     with _lock:
         store = store or get_store()
+
+        def dest(path: Path) -> Path:
+            return out / path.relative_to(store.root) if out else path
+
         data = store.snapshot()
         today = date.today()
         subjects = data["subjects"]
@@ -244,24 +254,24 @@ def rebuild(store: Store | None = None) -> None:
                 in_plan = any(e.get("subject") == s["id"] and e["kind"] == k for e in data["schedule"])
                 if not folder.exists() and not in_plan:
                     continue
-                cd = class_data(store, data, s["id"], k)
+                cd = class_data(store, data, s["id"], k, public)
                 kinds.append({"kind": k, "lessons": len(cd["lessons"]),
                               "course_total": (cd["course"] or {}).get("total", 0),
                               "course_ready": (cd["course"] or {}).get("ready", 0),
                               "recordings": sum(len(v["recordings"]) for _, v in cd["days"])})
                 if cd["course"] is not None:
-                    _write_text(folder / COURSE_JS, _course_js(cd["course"]))
+                    _write_text(dest(folder / COURSE_JS), _course_js(cd["course"]))
                 for les in cd["lessons"]:
                     recent.append({**les, "href": f"{SUBJECTS_DIR}/{s['id']}/{k}/lessons/{les['file']}",
                                    "subject": s["name"], "subject_id": s["id"], "kind": k})
-                _write(store.class_dir(s["id"], k) / "index.html", "class.html",
-                       subject=s, kind=k, cd=cd, root="../../../",
+                _write(dest(folder / "index.html"), "class.html", extra=extra.get(f"{SUBJECTS_DIR}/{s['id']}/{k}", []),
+                       subject=s, kind=k, cd=cd, root="../../../", public=public,
                        events=[e for e in data["events"] if e.get("subject") == s["id"]],
                        plan=[e for e in s_plan if e["kind"] == k],
                        weekdays=WEEKDAYS)
             s_events = sorted((e for e in data["events"] if e.get("subject") == s["id"]),
                               key=lambda e: (e["date"], e.get("time", "")))
-            _write(store.subject_dir(s["id"]) / "index.html", "subject.html",
+            _write(dest(store.subject_dir(s["id"]) / "index.html"), "subject.html", public=public,
                    subject=s, kinds=kinds, events=s_events, today=today.isoformat(), root="../../",
                    plan=sorted(s_plan, key=lambda e: (e["weekday"], e["start"])), weekdays=WEEKDAYS)
             tile = {"subject": s, "kinds": kinds,
@@ -275,7 +285,11 @@ def rebuild(store: Store | None = None) -> None:
                    for c, t in sorted(archived.items(), key=lambda kv: _sem_order(kv[0]), reverse=True)]
 
         recent.sort(key=lambda x: x["mtime"], reverse=True)
-        _write(store.root / "index.html", "index.html", tiles=tiles, upcoming=upcoming,
+        rendered = {f"{SUBJECTS_DIR}/{s['id']}/{k['kind']}" for t in tiles + [x for a in archive for x in a["tiles"]]
+                    for s in [t["subject"]] for k in t["kinds"]}
+        home_extra = [x for key, items in sorted(extra.items()) if key not in rendered for x in
+                      ([{**i, "href": f"{key}/{i['href']}"} for i in items] if key else items)]
+        _write(dest(store.root / "index.html"), "index.html", public=public, extra=home_extra, tiles=tiles, upcoming=upcoming,
                today_classes=today_classes, today=today, recent=recent[:12], subj_by_id=subj_by_id, archive=archive,
                semester_name=semester_label(data["semester"]), root="", generated=datetime.now())
 

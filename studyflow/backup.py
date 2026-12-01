@@ -30,7 +30,7 @@ log = logging.getLogger("studyflow.backup")
 KEEP = 30                       # tyle najnowszych kopii zostaje
 VERSION_FILE = ".studyflow/app_version"
 META = "_kopia_studyflow.json"
-SKIP_DIRS = {".studyflow/tmp", ".studyflow/logs", ".studyflow/kosz"}
+SKIP_DIRS = {".studyflow/tmp", ".studyflow/logs", ".studyflow/kosz", ".studyflow/strona"}  # strona: odtwarzalna kopia do hostowania
 _NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{6})_([\w.-]+)\.zip$")
 _lock = threading.Lock()
 

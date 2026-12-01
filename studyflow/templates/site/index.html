@@ -4,9 +4,10 @@
 <header class="page-head">
   <div class="kicker">StudyFlow{% if semester_name %} · {{ semester_name }}{% endif %}</div>
   <h1>Nauka</h1>
-  <p class="subtitle">{{ today|pl_date|capitalize }}</p>
+  <p class="subtitle">{% if public %}Zaktualizowano: {{ today|pl_date }}{% else %}{{ today|pl_date|capitalize }}{% endif %}</p>
 </header>
 
+{% if not public %}{# na hostowanej stronie „dziś” byłoby nieaktualne już następnego dnia #}
 <div class="goal">
   <span class="box-title">Dziś</span>
   {% if today_classes %}
@@ -19,6 +20,7 @@
   </ol>
   {% else %}Dziś nie ma zajęć w planie.{% endif %}
 </div>
+{% endif %}
 
 {% if upcoming %}
 <h2>Nadchodzące terminy</h2>
@@ -43,7 +45,7 @@
       </span></span></li>
 {% endfor %}
 </ol>
-{% else %}<p class="empty">Nie ma jeszcze przedmiotów. Dodaj je w StudyFlow → Plan zajęć.</p>{% endif %}
+{% else %}<p class="empty">Nie ma jeszcze przedmiotów.{% if not public %} Dodaj je w StudyFlow → Plan zajęć.{% endif %}</p>{% endif %}
 
 {% if archive %}
 <h2>Archiwum</h2>
@@ -61,6 +63,13 @@
 {% endfor %}
 {% endif %}
 
+{% if extra %}
+<h2>Inne strony</h2>
+<ol class="toc">
+{% for x in extra %}<li><span class="num">Strona</span><span class="grow"><a href="{{ x.href }}">{{ x.title }}</a></span></li>{% endfor %}
+</ol>
+{% endif %}
+
 <h2>Ostatnie lekcje</h2>
 {% if recent %}
 <ol class="toc">
@@ -69,5 +78,5 @@
     <span class="grow"><a href="{{ l.href }}">{{ l.title }}</a> <span class="note">{{ l.subject }} · {{ form_name(l.subject_id, l.kind) }}</span></span></li>
 {% endfor %}
 </ol>
-{% else %}<p class="empty">Lekcje pojawią się tutaj po pierwszej transkrypcji i kliknięciu „Zrób lekcje”.</p>{% endif %}
+{% else %}<p class="empty">{{ 'Jeszcze nie ma lekcji.' if public else 'Lekcje pojawią się tutaj po pierwszej transkrypcji i kliknięciu „Zrób lekcje”.' }}</p>{% endif %}
 {% endblock %}

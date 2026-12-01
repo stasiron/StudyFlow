@@ -61,6 +61,7 @@ const ICONS = {
   grid: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M10 4.5v15"/>',
   slides: '<rect x="3.5" y="4" width="17" height="12" rx="1.5"/><path d="M12 16v4M8.5 20h7M7.5 12.5l3-3 2.5 2 3.5-3.5"/>',
   archive: '<rect x="3.5" y="4" width="17" height="5" rx="1.2"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>',
+  download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
   upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
 };
 function icon(name, cls) {
@@ -211,7 +212,10 @@ const emptyBox = (ic, text, action) => h("div", { class: "empty" }, icon(ic), h(
 function viewToday() {
   const hr = new Date().getHours();
   const greet = hr < 5 ? "Dobranoc" : hr < 18 ? "Dzień dobry" : "Dobry wieczór";
-  const page = h("div", { class: "page" }, head(greet, cap(longDate(S.today)), [btn("Dodaj nagrania", () => go("#nagrania"), "", "inbox")]));
+  const page = h("div", { class: "page" }, head(greet, cap(longDate(S.today)), [
+    btn("Eksportuj układ stron", exportSite, "ghost", "download", { title: "Strony nauki bez nagrań, transkrypcji i materiałów — jeden plik ZIP do wrzucenia na serwer" }),
+    btn("Zaktualizuj układ stron", publishDialog, "ghost", "upload", { title: "To samo, a potem commit i push do repozytorium GitHub" }),
+    btn("Dodaj nagrania", () => go("#nagrania"), "", "inbox")]));
   if (!activeSubjects().length) page.append(welcome());
   const hol = (S.holidays || []).find((x) => x.date === S.today);
   if (hol) page.append(h("div", { class: "note warn", style: "margin-bottom:24px" }, icon("calendar"), h("div", {}, h("b", {}, `Dziś święto: ${hol.name}. `), "Zajęć z planu dziś nie ma.")));
@@ -230,6 +234,36 @@ function viewToday() {
   right.append(sec("Nadchodzące terminy", h("a", { href: "#plan" }, "Wszystkie")), eventsCard(upcoming, "Brak zaplanowanych kolokwiów i egzaminów."));
   page.append(h("div", { class: "cols" }, left, right));
   return page;
+}
+// „Eksportuj / Zaktualizuj układ stron” — strona nauki do hostowania (publish.py)
+const linkNote = (r) => [r.added_to_index ? `${plural(r.added_to_index, "strona dopisana", "strony dopisane", "stron dopisanych")} do spisu` : "",
+  r.fixed_links ? `${plural(r.fixed_links, "link poprawiony", "linki poprawione", "linków poprawionych")}` : "",
+  r.removed_links ? `${plural(r.removed_links, "link", "linki", "linków")} do plików spoza strony → zwykły tekst` : ""].filter(Boolean).map((x) => " · " + x).join("");
+async function exportSite(ev) {
+  const b = ev.currentTarget; b.disabled = true;
+  try {
+    const r = await api("/api/site/export", "POST");
+    toast(`Gotowe: ${plural(r.pages, "strona", "strony", "stron")} w pliku ${r.path.split(/[\\/]/).pop()} (Pobrane)${linkNote(r)}`, 10000);
+  } finally { b.disabled = false; }
+}
+function publishDialog() {
+  const repo = S.site_repo || "";
+  const form = h("form", { class: "stack" },
+    field("Repozytorium GitHub", h("input", { name: "repo", value: repo, placeholder: "uzytkownik/repozytorium", required: true }), "",
+      "Strony bez nagrań, transkrypcji i materiałów trafią tam jako commit (gałąź main). Repozytorium podłączone do Vercela opublikuje je samo."),
+    h("p", { class: "small muted", id: "pub-status" }),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, icon("upload"), "Zaktualizuj")));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const sub = form.querySelector("[type=submit]"), st = form.querySelector("#pub-status");
+    sub.disabled = true; st.textContent = "Buduję strony i wysyłam do GitHuba…";
+    try {
+      const r = await api("/api/site/publish", "POST", { repo: formData(form).repo });
+      closeModal(); refresh();
+      toast(r.committed ? `Wysłano ${plural(r.pages, "stronę", "strony", "stron")} (commit ${r.commit})${linkNote(r)}` : `Bez zmian — GitHub ma już aktualną wersję (${r.commit})`, 10000);
+    } catch (err) { st.textContent = err.message || "Nie udało się"; sub.disabled = false; }
+  });
+  modal(h("h2", {}, "Zaktualizuj układ stron"), form);
 }
 function welcome() {
   const step = (n, t, d) => h("div", {}, h("b", {}, n), h("h4", {}, t), h("p", {}, d));

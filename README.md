@@ -83,6 +83,22 @@ ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włącz
 6. **Strona nauki** (przycisk u góry) — wszystko podlinkowane: dziś, terminy, przedmioty, lekcje wg dat.
    To zwykłe pliki HTML w folderze danych — działają też po otwarciu z dysku.
 
+## Strona w internecie (eksport i GitHub/Vercel)
+
+Na ekranie **Dziś** są dwa przyciski:
+
+- **Eksportuj układ stron** — jeden plik ZIP w *Pobranych* z samymi stronami: spis, przedmioty, lekcje, ściągi
+  i wszystko, czego używają (style, skrypty, obrazki). Rozpakowany na dowolnym serwerze działa od razu.
+- **Zaktualizuj układ stron** — to samo, a potem commit i push do repozytorium GitHub (adres podajesz raz).
+  Repozytorium podłączone do Vercela (Add New → Project → Import, bez kroku budowania) publikuje każdą wersję samo.
+
+Na stronę **nie** trafiają: nagrania, transkrypcje, materiały, `learning-records`, pliki `*.md`, `kurs.json`,
+`studyflow.json` ani nic z folderów `.coś`. Eksport nie zakłada, gdzie skill zapisał lekcje: bierze każdą stronę HTML
+z projektu i wszystko, do czego linkuje; strony, do których nic nie prowadzi, dopisuje do spisu („Inne strony”).
+Każdy link jest sprawdzany — zła wielkość liter (na Windows działa, na serwerze nie) jest poprawiana, a link do pliku,
+którego na stronie nie ma (np. PDF z materiałów), zostaje zwykłym tekstem. Pliki > 90 MB są pomijane (limit GitHuba).
+Repozytorium strony leży w projekcie w `.studyflow\strona` (bez kopii zapasowych).
+
 ## Telefon i Tailnet
 
 W **Ustawieniach → Telefon i Tailnet** wybierasz, co ma się samo włączać przy otwarciu projektu (domyślnie nic):

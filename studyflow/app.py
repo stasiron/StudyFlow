@@ -18,8 +18,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import (__version__, backup, claude_tools, engine, holidays, importer, jobs, materials, schedule, site, tailnet,
-               workspace)
+from . import (__version__, backup, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
+               tailnet, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
                     TERMINOLOGY, default_forms, get_store, new_id, next_semester_code, normalize_semester_code,
@@ -157,6 +157,7 @@ def state() -> dict[str, Any]:
         "drop_folder": str(store.root / "_wrzuc_nagrania"),
         "receive_folder": str(store.receive_folder()),
         "tailnet": tailnet.state(),
+        "site_repo": publish.saved_remote(store),
         "session_name": claude_tools.session_name(),
     }
 
@@ -608,7 +609,7 @@ def save_settings(item: dict = Body(...)):
         st = d["settings"]
         for k in ("study_language", "terminology", "class_language", "auto_transcribe", "receive_folder",
                   "receive_minutes", "keep_originals", "match_tolerance_min", "polish_holidays",
-                  "backup_recordings", "tailnet_site"):
+                  "backup_recordings", "tailnet_site", "site_repo"):
             if k in item:
                 st[k] = item[k]
         if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
@@ -862,6 +863,39 @@ def claude_lesson(item: dict = Body(...)):
 def rebuild_site():
     site.rebuild()
     return {"ok": True}
+
+
+_publish_lock = threading.Lock()
+
+
+@app.post("/api/site/export")
+def export_site():
+    """„Eksportuj układ stron”: czysta strona (bez nagrań, transkrypcji, materiałów) jako ZIP w Pobranych."""
+    proj = active_project()
+    with _publish_lock:
+        out = publish.export_zip(get_store(), proj["id"] if proj else "nauka")
+    if sys.platform == "win32":  # pokaż plik w Eksploratorze
+        subprocess.Popen(["explorer", "/select,", out["path"]])
+    return out
+
+
+@app.post("/api/site/publish")
+def publish_site(item: dict = Body(default={})):
+    """„Zaktualizuj układ stron”: to samo do repozytorium strony, potem commit i push na GitHub."""
+    store = get_store()
+    repo = publish.normalize_repo(item.get("repo") or publish.saved_remote(store))
+    if not repo:
+        raise HTTPException(400, "Podaj adres repozytorium GitHub")
+    if repo != store.settings.get("site_repo"):
+        store.update(lambda d: d["settings"].__setitem__("site_repo", repo))
+    if not _publish_lock.acquire(blocking=False):
+        raise HTTPException(409, "Strona już się aktualizuje")
+    try:
+        return publish.update_repo(store, repo)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from None
+    finally:
+        _publish_lock.release()
 
 
 @app.post("/api/open-folder")
