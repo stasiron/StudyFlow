@@ -3,6 +3,7 @@ name: studyflow-teach
 description: Układa plan kursu i tworzy pojedynczo interaktywne lekcje HTML, ściągi i słowniczek z transkrypcji zajęć (wykład, ćwiczenia, laboratorium) oraz materiałów wrzuconych przez studenta (slajdy, PDF-y, zdjęcia) w przestrzeni nauki StudyFlow. Używaj, gdy użytkownik prosi o lekcję, powtórkę, quiz, notatki albo przygotowanie do kolokwium z nagranych zajęć.
 argument-hint: "Z czego zrobić lekcję? (np. dzisiejszy wykład z fizyki)"
 ---
+<!-- Na podstawie skilla „teach” Matta Pococka (MIT): https://github.com/mattpocock/skills — szczegóły w THIRD_PARTY_NOTICES.md -->
 
 # StudyFlow — lekcje z nagranych zajęć
 
