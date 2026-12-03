@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -135,7 +136,11 @@ app.mount("/nauka", DataStatic(), name="nauka")
 
 @app.get("/", response_class=HTMLResponse)
 def panel():
-    return FileResponse(PACKAGE_DIR / "templates" / "panel.html")
+    # ?v=<wersja> przy skryptach i stylach: po aktualizacji okno nie miesza starego panel.js (z pamięci podręcznej)
+    # z nowymi plikami
+    html = (PACKAGE_DIR / "templates" / "panel.html").read_text(encoding="utf-8")
+    html = re.sub(r'(/static/[\w.-]+\.(?:js|css))"', lambda m: f'{m.group(1)}?v={__version__}"', html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 # ------------------------------------------------------------------ stan

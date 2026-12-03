@@ -1067,7 +1067,7 @@ function viewSettings() {
   page.append(section("users", ["Kto mówi", h("button", { class: "help-btn", type: "button", title: "Jak to zrobić? (krok po kroku)",
     onclick: () => helpDialog("whisper", "diarize") }, "?")], "Oddziela wypowiedzi prowadzącego od pytań i komentarzy studentów.", speakersCard()));
   page.append(section("sparkles", ["Claude", helpBtn("claude")], "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
-  page.append(section("sparkles", "Automatyzacja", "Lekcje, które robią się same, i powiadomienia w rogu ekranu — także gdy pracujesz w innym programie.", automationCard()));
+  page.append(section("sparkles", ["Automatyzacja", helpBtn("auto")], "Lekcje, które robią się same, i powiadomienia w rogu ekranu — także gdy pracujesz w innym programie.", automationCard()));
   page.append(section("phone", "Telefon i Tailnet", "Co ma się samo włączać przy otwarciu tego projektu. Domyślnie nic — samo otwarcie aplikacji nie zużywa tokenów Claude.", remoteCard()));
 
   page.append(section("calendar", "Semestr", "Na koniec semestru zmienia się plan: część przedmiotów przechodzi dalej, reszta trafia do archiwum.", semesterSettingsCard()));
@@ -1294,6 +1294,18 @@ function copyCode(code) {
     btn("Kopiuj", (e) => { navigator.clipboard.writeText(code); e.currentTarget.textContent = "Skopiowano"; }, "ghost sm"));
 }
 const HELP = {
+  auto: () => ({
+    title: "Jak działa „Komplet” i lekcje, które robią się same",
+    intro: "Oznaczasz dzień zajęć jako „Komplet”, gdy wrzuciłeś już wszystko, co z nich masz (nagranie, slajdy, zdjęcia tablicy). Dalej StudyFlow działa sam — możesz w tym czasie robić coś innego, nawet zamknąć okno.",
+    steps: [
+      { t: ["Wejdź w przedmiot i wybierz formę zajęć (np. Wykład). Przy dniu zajęć kliknij ", kbd("Komplet"), ". Ten sam przycisk znajdziesz na „Dziś” (lista „Do zrobienia”) i w materiałach w widoku ", kbd("Wg zajęć"), "."] },
+      { t: ["Okno pokaże, co wejdzie do lekcji: nagrania i materiały z tego dnia. Kliknij ", kbd("Komplet — zrób lekcję"), "."] },
+      { t: ["Jeśli nagranie nie jest jeszcze zamienione na tekst, StudyFlow poczeka na transkrypcję (", kbd("Komplet · czeka na transkrypcję"), "). Potem Claude robi lekcję (", kbd("Claude robi lekcję…"), ") — zwykle kilka minut."] },
+      { t: ["Gdy lekcja jest gotowa, w prawym dolnym rogu ekranu pojawi się powiadomienie Windows — kliknij je, żeby otworzyć lekcję. Przy dniu zajęć zobaczysz ", kbd("Komplet · lekcja gotowa"), "."] },
+      { t: ["Zamknięcie okna chowa StudyFlow do zasobnika (ikona przy zegarze, czasem pod strzałką ", kbd("^"), "). Kliknij ikonę, żeby wrócić; ", kbd("Zakończ StudyFlow"), " w jej menu zamyka aplikację całkiem."] },
+    ],
+    note: "Poniżej możesz wyłączyć auto-lekcje (Komplet zostanie tylko znacznikiem), powiadomienia albo działanie w tle. Powiadomień nie widać? Sprawdź Ustawienia Windows → System → Powiadomienia (StudyFlow i tryb „Nie przeszkadzać”).",
+  }),
   whisper: () => ({
     title: "Jak zainstalować rozpoznawanie mowy (Whisper)",
     intro: "Whisper zamienia nagrania zajęć na tekst — na tym komputerze, nagrania nie wychodzą do internetu. Instalujesz raz: silnik i jeden model mowy. Potrzebujesz ok. 10 GB wolnego miejsca i internetu na czas pobierania.",

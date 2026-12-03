@@ -3,10 +3,29 @@
 Nagrywasz zajęcia → wrzucasz nagranie → StudyFlow sam rozpoznaje, z jakich to zajęć (po planie),
 robi transkrypcję WhisperX (trudna akustyka, akcenty, podział na mówców) → Claude robi z niej
 krótkie lekcje z quizami, ściągi i słowniczek → wszystko na jednej stronie: **Nauka → przedmiot →
-forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Rozmowy z Claude działają też z telefonu.
+forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Z Claude rozmawiasz w samej aplikacji
+(albo z telefonu), a oznaczone jako „Komplet” zajęcia zamieniają się w lekcję same.
 
 **Pomoc w aplikacji:** przy sekcjach w Ustawieniach jest przycisk **?** — otwiera poradnik krok po kroku
 ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włączenie Claude).
+
+## Co nowego w 0.6.0
+
+- **Rozmowa z Claude w aplikacji** — dymki jak w komunikatorze zamiast okna terminala. Claude zna nagrania
+  i materiały z zajęć, a gdy chce się czegoś dowiedzieć („Za ile dni masz kartkówkę?”, „Jak się czujesz
+  z tematem?”), pokazuje pytanie z odpowiedziami do kliknięcia. Rozmowy zostają zapisane i można do nich wrócić.
+  Stara rozmowa z telefonem (Remote Control) jest w menu **Więcej**.
+- **„Komplet” = lekcja sama się robi.** Przy dniu zajęć kliknij *Komplet*, gdy masz już nagranie i materiały —
+  StudyFlow poczeka na transkrypcję, zrobi lekcję i pokaże **powiadomienie Windows** w prawym dolnym rogu.
+- **Praca w tle:** zamknięcie okna chowa StudyFlow do **zasobnika** (ikona przy zegarze) — transkrypcje i lekcje
+  idą dalej. *Zakończ StudyFlow* w menu ikony zamyka aplikację całkiem. Wyłączysz to w *Ustawienia → Automatyzacja*.
+- **Czas nauki:** StudyFlow liczy, ile czasu spędzasz na lekcjach (tylko gdy naprawdę czytasz) — karta na „Dziś”,
+  czas przy każdej lekcji i przy formie zajęć.
+- **Strona nauki w osobnym oknie** — przycisk *Osobne okno* w czytniku.
+- **Ile co trwało:** przy nagraniach i zadaniach widać czas oczekiwania, transkrypcji i jej etapów;
+  pełna lista w *Ustawienia → Historia zadań*.
+- **Materiały wg daty i wg zajęć** — przełącznik *Foldery / Wg daty / Wg zajęć* grupuje pliki w wirtualne
+  podfoldery (pliki zostają na miejscu); plik można ręcznie przypisać do innych zajęć.
 
 ## Co nowego w 0.5.0
 
@@ -76,8 +95,12 @@ ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włącz
    zrobić z samych materiałów, bez nagrania.
 5. **Nauka** (na stronie przedmiotu):
    - **„Zrób lekcje”** — Claude w tle robi lekcje z nowych transkrypcji i materiałów;
-   - **„Rozmowa z Claude”** — otwiera rozmowę z Claude w folderze zajęć (z włączonym Remote Control — ta sama
-     rozmowa jest w aplikacji Claude na telefonie). Kilka rozmów naraz = kilka kliknięć;
+   - **„Rozmowa z Claude”** — rozmowa w oknie aplikacji: pytasz o trudne fragmenty, prosisz o quiz albo plan nauki.
+     Claude czyta transkrypcje i materiały, czasem sam dopytuje (pytanie z przyciskami), a ważne ustalenia
+     (np. termin kartkówki) zapisuje w `NOTES.md`. Poprzednie rozmowy: przycisk **Rozmowy**. Rozmowa widoczna też
+     na telefonie: **Więcej → Otwórz na telefonie (Remote Control)** — otwiera okno konsoli jak dawniej;
+   - **„Komplet”** przy dniu zajęć — gdy wrzuciłeś już wszystko z tych zajęć, StudyFlow sam zrobi lekcję
+     (poczeka na transkrypcję) i da znać powiadomieniem. Stan widać przy dniu zajęć i na „Dziś”;
    - **Telefon** (pasek boczny) — serwer Remote Control dla całego folderu nauki: z telefonu zaczynasz
      dowolnie wiele nowych rozmów. Komputer musi być włączony, a okno konsoli otwarte.
 6. **Strona nauki** (przycisk u góry) — wszystko podlinkowane: dziś, terminy, przedmioty, lekcje wg dat.
@@ -187,6 +210,7 @@ Przykład: studia po angielsku, nauka po polsku z polskimi terminami — albo ws
 | Silnik transkrypcji i modele | `%LOCALAPPDATA%\StudyFlow` |
 | Lista projektów, token HF | `%APPDATA%\StudyFlow\config.json` |
 | Log aplikacji | `%LOCALAPPDATA%\StudyFlow\studyflow.log` |
+| Rozmowy z Claude, czas nauki, historia zadań | `.studyflow/` w folderze projektu (`czaty/`, `czas_nauki.json`, `historia_zadan.jsonl`) |
 
 Struktura folderu danych:
 ```
