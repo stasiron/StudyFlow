@@ -1,6 +1,7 @@
 """Serwer panelu StudyFlow (FastAPI)."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -1015,11 +1016,18 @@ def _materials_dir(sid: str, kind: str) -> Path:
 
 
 @app.post("/api/class/{sid}/{kind}/materials")
-async def materials_upload(sid: str, kind: str, files: list[UploadFile] = File(...), dir: str = Form("")):  # noqa: A002
+async def materials_upload(sid: str, kind: str, files: list[UploadFile] = File(...), dir: str = Form(""),  # noqa: A002
+                           mtimes: str = Form("")):
+    """mtimes: JSON — daty modyfikacji plików z dysku użytkownika (ms, jak File.lastModified), w kolejności plików."""
     base = _materials_dir(sid, kind)
     workspace.ensure_class(get_store(), sid, kind)
     try:
-        saved = [materials.save(base, f.filename or "material", f.file, dir).name for f in files]
+        times = [float(x) / 1000 if x else None for x in json.loads(mtimes)] if mtimes else []
+    except (ValueError, TypeError):
+        times = []
+    try:
+        saved = [materials.save(base, f.filename or "material", f.file, dir, times[i] if i < len(times) else None).name
+                 for i, f in enumerate(files)]
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     schedule_rebuild()
@@ -1045,14 +1053,55 @@ def materials_folder(sid: str, kind: str, item: dict = Body(...)):
     return _materials_op(materials.make_folder, base, item.get("parent", ""), item.get("name", ""))
 
 
+def _retarget(base: Path, old_name: str, new_name: str | None):
+    """Ręczne daty materiałów idą za plikiem (przeniesienie, zmiana nazwy) albo znikają (usunięcie)."""
+    store = get_store()
+    old = store.rel(base / old_name)
+    new = store.rel(base / new_name) if new_name is not None else None
+    if old != new:
+        store.update(lambda d: materials.retarget_dates(d, old, new))
+
+
 @app.post("/api/class/{sid}/{kind}/materials/move")
 def materials_move(sid: str, kind: str, item: dict = Body(...)):
-    return _materials_op(materials.move, _materials_dir(sid, kind), item.get("name", ""), item.get("to", ""))
+    base = _materials_dir(sid, kind)
+    out = _materials_op(materials.move, base, item.get("name", ""), item.get("to", ""))
+    _retarget(base, item.get("name", ""), out["name"])
+    return out
 
 
 @app.post("/api/class/{sid}/{kind}/materials/rename")
 def materials_rename(sid: str, kind: str, item: dict = Body(...)):
-    return _materials_op(materials.rename, _materials_dir(sid, kind), item.get("name", ""), item.get("new", ""))
+    base = _materials_dir(sid, kind)
+    out = _materials_op(materials.rename, base, item.get("name", ""), item.get("new", ""))
+    _retarget(base, item.get("name", ""), out["name"])
+    return out
+
+
+@app.post("/api/class/{sid}/{kind}/materials/assign")
+def materials_assign(sid: str, kind: str, item: dict = Body(...)):
+    """Ręczne przypisanie materiału do dnia zajęć (date: "YYYY-MM-DD"; null = automatycznie)."""
+    base = _materials_dir(sid, kind)
+    p = materials.resolve(base, item.get("name", ""))
+    if not p:
+        raise HTTPException(404, "Nie ma takiego pliku")
+    day = item.get("date") or None
+    if day:
+        try:
+            day = date.fromisoformat(day).isoformat()
+        except ValueError:
+            raise HTTPException(400, "Nieprawidłowa data") from None
+    key = get_store().rel(p)
+
+    def fn(d):
+        md = d.setdefault("material_dates", {})
+        if day:
+            md[key] = day
+        else:
+            md.pop(key, None)
+
+    get_store().update(fn)
+    return {"ok": True, "date": day}
 
 
 @app.post("/api/class/{sid}/{kind}/materials/open")
@@ -1070,8 +1119,10 @@ def materials_open(sid: str, kind: str, item: dict = Body(...)):
 
 @app.post("/api/class/{sid}/{kind}/materials/delete")
 def materials_delete(sid: str, kind: str, item: dict = Body(...)):
-    if not materials.delete(get_store(), _materials_dir(sid, kind), item.get("name", "")):
+    base = _materials_dir(sid, kind)
+    if not materials.delete(get_store(), base, item.get("name", "")):
         raise HTTPException(404, "Nie ma takiego pliku ani folderu")
+    _retarget(base, item.get("name", ""), None)
     schedule_rebuild()
     return {"ok": True}
 
@@ -1095,6 +1146,8 @@ def class_info(sid: str, kind: str):
     data = store.snapshot()
     info = site.class_data(store, data, sid, kind)
     base = f"{SUBJECTS_DIR}/{sid}/{kind}"
+    mats = materials.list_materials(store, sid, kind)
+    sessions = materials.annotate(mats, data, sid, kind)
 
     def page(p: dict, folder: str) -> dict:
         return {"title": p["title"], "file": p["file"], "date": p["source_date"], "path": f"{base}/{folder}/{p['file']}"}
@@ -1116,7 +1169,8 @@ def class_info(sid: str, kind: str):
         "has_mission": info["has_mission"],
         "course": _course_api(info["course"], base),
         "toc": f"{base}/{info['toc']}" if info["toc"] else None,
-        "materials": materials.list_materials(store, sid, kind),
+        "materials": mats,
+        "material_sessions": sessions,
         "material_folders": materials.list_folders(materials.folder(store, sid, kind)),
         "page":f"{base}/index.html" if (store.class_dir(sid, kind) / "index.html").exists() else None,
     }

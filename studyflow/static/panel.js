@@ -561,8 +561,63 @@ function matDropTarget(el, s, kind, path) {
   });
 }
 function openMatDir(s, kind, path) { matDir[s.id + "/" + kind] = path; render(true); }
+// Widok materiałów: prawdziwe foldery albo wirtualne „foldery” wg daty / wg zajęć (pliki zostają na miejscu)
+const MAT_MODES = { folders: "Foldery", date: "Wg daty", session: "Wg zajęć" };
+const matVDir = {};  // otwarty wirtualny folder: "przedmiot/forma" → dzień ("2026-03-12") albo "none"
+const matMode = (key) => { const m = localStorage.getItem("sf.matMode." + key); return MAT_MODES[m] ? m : "folders"; };
+function setMatMode(key, m) { localStorage.setItem("sf.matMode." + key, m); matVDir[key] = ""; render(true); }
+const dayLabel = (day) => { const d = parseISO(day); return `${WD_SHORT[(d.getDay() + 6) % 7]} ${shortDate(day)}${d.getFullYear() !== new Date().getFullYear() ? " " + d.getFullYear() : ""}`; };
+function vGroupLabel(s, kind, mode, g) {
+  if (g === "none") return mode === "session" ? "Bez zajęć" : "Bez daty";
+  return mode === "session" ? `${kindName(s.id, kind)} · ${dayLabel(g)}` : cap(plDate(g));
+}
+function materialsVirtual(s, kind, d, mode, all, key, upload) {
+  const field_ = mode === "session" ? "session" : "date";
+  const groups = {};
+  for (const m of all) (groups[m[field_] || "none"] = groups[m[field_] || "none"] || []).push(m);
+  const order = Object.keys(groups).sort((a, b) => (a === "none" ? 1 : b === "none" ? -1 : b.localeCompare(a)));
+  let g = matVDir[key] || "";
+  if (g && !groups[g]) g = matVDir[key] = "";
+  const open = (x) => { matVDir[key] = x; render(true); };
+  if (!g) {
+    const tiles = order.map((x) => {
+      const list = groups[x];
+      const types = [...new Set(list.map((m) => m.type))].slice(0, 3).map((t) => icon(MAT_TYPE[t] || "doc"));
+      return h("div", { class: "mat t-folder vfolder" + (x === "none" ? " none" : ""), tabindex: 0, title: vGroupLabel(s, kind, mode, x),
+        onclick: () => open(x), onkeydown: (e) => e.key === "Enter" && open(x) },
+        h("div", { class: "thumb" }, h("div", { class: "glyph" }, icon(mode === "session" ? "calendar" : "folder"), h("span", {}, x === "none" ? "—" : shortDate(x).toUpperCase()))),
+        h("div", { class: "meta" }, h("div", { class: "nm" }, vGroupLabel(s, kind, mode, x)),
+          h("div", { class: "small muted row", style: "gap:4px" }, plural(list.length, "plik", "pliki", "plików"), h("span", { class: "vtypes" }, types))));
+    });
+    return { crumbs: null, tiles: [...tiles, upload] };
+  }
+  const crumbs = h("div", { class: "mat-crumbs" },
+    iconBtn("back", "Wyżej", () => open("")),
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); open(""); } }, `Materiały ${MAT_MODES[mode].toLowerCase()}`),
+    h("span", { class: "sep" }, "›"), h("span", { class: "cur" }, vGroupLabel(s, kind, mode, g)),
+    h("span", { class: "grow" }),
+    mode === "session" && g !== "none" && typeof completeButton === "function" ? completeButton(s, kind, g) : null);
+  return { crumbs, tiles: [...groups[g].map((m) => matTile(s, kind, m, true)), upload] };
+}
+function assignDialog(s, kind, m) {
+  const d = (classCache[s.id + "/" + kind] || {}).data || {};
+  const sessions = [...(d.material_sessions || [])].filter((x) => x <= S.today || daysUntil(x) <= 14).reverse();
+  const opts = { "": `Automatycznie${m.date_src !== "manual" && m.session ? " (" + dayLabel(m.session) + ")" : ""}` };
+  for (const x of sessions.slice(0, 60)) opts[x] = `${kindName(s.id, kind)} · ${cap(plDate(x))}`;
+  if (m.date_src === "manual" && !opts[m.date]) opts[m.date] = cap(plDate(m.date));
+  const f = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    await api(matApi(s.id, kind, "/assign"), "POST", { name: m.name, date: f.date.value || null });
+    closeModal(); toast(f.date.value ? `Przypisano do zajęć: ${dayLabel(f.date.value)}` : "Przypisanie automatyczne");
+    if (await loadClass(s.id + "/" + kind)) render(true);
+  } },
+    field("Zajęcia", sel("date", opts, m.date_src === "manual" ? m.date : ""), "", "Automatycznie: zajęcia z dnia pliku albo ostatnie zajęcia w tygodniu przed nim."),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, icon("calendar"), "Zapisz")));
+  modal(h("h2", {}, `Do których zajęć należy „${m.name.split("/").pop()}”?`), f);
+}
 function materialsSection(s, kind, d) {
   const key = s.id + "/" + kind;
+  const mode = matMode(key);
   const folders = d.material_folders || [];
   const all = d.materials || [];
   let dir = matDir[key] || "";
@@ -581,7 +636,9 @@ function materialsSection(s, kind, d) {
     onclick: () => folderDialog(s, kind, dir), onkeydown: (e) => e.key === "Enter" && folderDialog(s, kind, dir) },
     h("div", { class: "thumb" }, icon("folder")),
     h("div", { class: "meta" }, h("div", { class: "nm" }, "Nowy folder"), h("div", { class: "small muted" }, "do porządkowania materiałów")));
-  const grid = h("div", { class: "mats" }, subs.map((f) => folderTile(s, kind, f)), mats.map((m) => matTile(s, kind, m)), add, newFolder, input);
+  const virtual = mode !== "folders" && all.length ? materialsVirtual(s, kind, d, mode, all, key, add) : null;
+  const grid = virtual ? h("div", { class: "mats" }, virtual.tiles, input)
+    : h("div", { class: "mats" }, subs.map((f) => folderTile(s, kind, f)), mats.map((m) => matTile(s, kind, m)), add, newFolder, input);
   grid.addEventListener("dragover", (e) => { if (dragHas(e, "Files")) { e.preventDefault(); grid.classList.add("over"); } });
   grid.addEventListener("dragleave", (e) => { if (!grid.contains(e.relatedTarget)) grid.classList.remove("over"); });
   grid.addEventListener("drop", (e) => {
@@ -589,8 +646,8 @@ function materialsSection(s, kind, d) {
     if (!e.dataTransfer.files.length) return;
     e.preventDefault(); e.stopPropagation(); uploadMaterials(s.id, kind, e.dataTransfer.files, dir);
   });
-  let crumbs = null;
-  if (dir) { // ścieżka: Materiały › Laby › Wejściówki — klik otwiera, upuszczenie kafelka przenosi wyżej
+  let crumbs = virtual ? virtual.crumbs : null;
+  if (dir && !virtual) { // ścieżka: Materiały › Laby › Wejściówki — klik otwiera, upuszczenie kafelka przenosi wyżej
     const parts = dir.split("/");
     const crumb = (label, path, last) => {
       const el = h(last ? "span" : "a", last ? { class: "cur" } : { href: "#", onclick: (e) => { e.preventDefault(); openMatDir(s, kind, path); } }, label);
@@ -601,7 +658,9 @@ function materialsSection(s, kind, d) {
       iconBtn("back", "Wyżej", () => openMatDir(s, kind, parentOf(dir))),
       crumb("Materiały", "", false), parts.map((p, i) => [h("span", { class: "sep" }, "›"), crumb(p, parts.slice(0, i + 1).join("/"), i === parts.length - 1)]));
   }
-  return [sec("Materiały", h("span", {}, all.length ? plural(all.length, "plik", "pliki", "plików") + " · " : "",
+  const modes = all.length ? h("div", { class: "seg sm mat-modes" }, Object.entries(MAT_MODES).map(([m, label]) =>
+    h("button", { type: "button", class: m === mode ? "on" : "", onclick: () => setMatMode(key, m) }, label))) : null;
+  return [sec("Materiały", h("span", {}, modes, " ", all.length ? plural(all.length, "plik", "pliki", "plików") + " · " : "",
     h("a", { href: "#", onclick: (e) => { e.preventDefault(); api("/api/open-folder", "POST", { which: "materials", subject: s.id, kind, dir }); } }, "Otwórz folder"))), crumbs, grid];
 }
 function folderTile(s, kind, f) {
@@ -668,7 +727,7 @@ async function moveMaterial(s, kind, name, to) {
   if (await loadClass(s.id + "/" + kind)) render(true);
   return r;
 }
-function matTile(s, kind, m) {
+function matTile(s, kind, m, virtual = false) {
   const parts = m.name.split("/");
   const file = parts.pop();
   const openSys = (reveal) => api(matApi(s.id, kind, "/open"), "POST", { name: m.name, reveal });
@@ -683,11 +742,13 @@ function matTile(s, kind, m) {
     h("div", { class: "thumb" }, thumb),
     h("div", { class: "meta" },
       h("div", { class: "nm" }, file),
-      h("div", { class: "small muted" }, [fmtSize(m.size), shortDate(m.mtime)].filter(Boolean).join(" · ")),
+      h("div", { class: "small muted" }, [fmtSize(m.size), shortDate(m.date || m.mtime)].filter(Boolean).join(" · ")),
+      virtual && m.dir ? h("span", { class: "pill", title: "Folder: " + m.dir }, icon("folder"), m.dir.split("/").pop()) : null,
       unread ? h("span", { class: "pill warn", title: "Claude nie czyta starych plików Office (.ppt, .doc, .xls). Zapisz jako PDF albo .pptx/.docx." }, "Claude nie przeczyta") : null),
     h("div", { class: "mat-acts" },
       iconBtn("external", "Otwórz w programie (np. PowerPoint, Word)", stop(() => openSys(false))),
       iconBtn("open", "Pokaż w Eksploratorze", stop(() => openSys(true))),
+      iconBtn("calendar", "Przypisz do zajęć", stop(() => assignDialog(s, kind, m))),
       iconBtn("move", "Przenieś do folderu", stop(() => moveDialog(s, kind, m))),
       iconBtn("edit", "Zmień nazwę", stop(() => renameDialog(s, kind, m))),
       iconBtn("trash", "Usuń", stop(() => delMaterial(s, kind, m)), "danger")));
@@ -697,6 +758,7 @@ async function uploadMaterials(sid, kind, files, dir = "") {
   const fd = new FormData();
   for (const f of files) fd.append("files", f, f.name);
   fd.append("dir", dir);
+  fd.append("mtimes", JSON.stringify([...files].map((f) => f.lastModified || null))); // data pliku z dysku → grupowanie wg daty
   toast(`Dodaję ${plural(files.length, "materiał", "materiały", "materiałów")}…`, 60000);
   const r = await api(matApi(sid, kind), "POST", fd);
   toast(`Dodano ${plural(r.saved.length, "materiał", "materiały", "materiałów")} do: ${subjName(sid)} · ${kindName(sid, kind)}${dir ? " › " + dir.split("/").join(" › ") : ""}`, 5000);

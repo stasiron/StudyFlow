@@ -500,3 +500,12 @@ pre.log { background: var(--surface-2); border: 1px solid var(--line); border-ra
 .hist .rec > .i { width: 18px; height: 18px; color: var(--muted); flex: none; }
 .small .i { width: 13px; height: 13px; vertical-align: -2px; }
 .job .s.faint { color: var(--faint); font-variant-numeric: tabular-nums; }
+
+/* materiały: wirtualne foldery wg daty / zajęć */
+.mat-modes { vertical-align: middle; margin-right: 6px; }
+.seg.sm button { padding: 3px 10px; font-size: 12.5px; }
+.mat.vfolder .glyph span { font-size: 10.5px; letter-spacing: .04em; }
+.mat.vfolder.none { opacity: .8; }
+.mat .vtypes { display: inline-flex; gap: 2px; color: var(--faint); }
+.mat .vtypes .i { width: 12px; height: 12px; }
+.mat-crumbs .grow { flex: 1; }

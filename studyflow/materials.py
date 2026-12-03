@@ -8,14 +8,16 @@ ale nie pliki Office.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from . import schedule, timestamps
 from .store import Store
 
 log = logging.getLogger("studyflow.materials")
@@ -116,8 +118,10 @@ def _unique(path: Path) -> Path:
         i += 1
 
 
-def save(base: Path, filename: str, data: BinaryIO, sub: str = "") -> Path:
-    """Zapisuje plik w materiałach (sub: folder w materiałach, np. „Wejściówki”)."""
+def save(base: Path, filename: str, data: BinaryIO, sub: str = "", mtime: float | None = None) -> Path:
+    """Zapisuje plik w materiałach (sub: folder w materiałach, np. „Wejściówki”).
+    mtime: data modyfikacji pliku na dysku użytkownika (z przeglądarki) — żeby grupowanie wg daty
+    pokazywało, kiedy materiał powstał, a nie kiedy go wrzucono."""
     base.mkdir(parents=True, exist_ok=True)
     where = resolve_dir(base, sub) if sub else base
     if where is None:
@@ -127,6 +131,11 @@ def save(base: Path, filename: str, data: BinaryIO, sub: str = "") -> Path:
     with tmp.open("wb") as fh:
         shutil.copyfileobj(data, fh, length=1 << 20)
     tmp.replace(dst)
+    if mtime and 946684800 < mtime < 4102444800:  # 2000–2100
+        try:
+            os.utime(dst, (mtime, mtime))
+        except OSError:
+            pass
     sync_texts(base, [dst])
     return dst
 
@@ -230,6 +239,70 @@ def delete(store: Store, base: Path, name: str) -> bool:
     if p.is_file() or not p.exists():
         sync_texts(base)  # usuwa tekst po przeniesionych do kosza plikach Office
     return True
+
+
+# ---------------------------------------------------------------- daty i zajęcia (wirtualne foldery w panelu)
+SESSION_BACK_DAYS = 7    # materiał po zajęciach (notatki, zdjęcia tablicy) — do tygodnia po nich
+SESSION_AHEAD_DAYS = 3   # materiał przed zajęciami (slajdy wrzucone wcześniej) — do 3 dni przed
+
+
+def class_dates(data: dict, sid: str, kind: str, start: date, end: date) -> list[str]:
+    """Dni (ISO), w które w planie są zajęcia tej formy, rosnąco."""
+    out = []
+    d = start
+    while d <= end:
+        if any(e.get("subject") == sid and e.get("kind") == kind for e in schedule.classes_on(d, data)):
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def match_session(day: str, sessions: list[str]) -> str | None:
+    """Zajęcia, do których należy materiał z dnia `day`: ten sam dzień → ostatnie zajęcia w ciągu tygodnia
+    przed → najbliższe w ciągu 3 dni po."""
+    if not sessions:
+        return None
+    if day in sessions:
+        return day
+    d = date.fromisoformat(day)
+    before = [s for s in sessions if s < day and (d - date.fromisoformat(s)).days <= SESSION_BACK_DAYS]
+    if before:
+        return before[-1]
+    after = [s for s in sessions if s > day and (date.fromisoformat(s) - d).days <= SESSION_AHEAD_DAYS]
+    return after[0] if after else None
+
+
+def annotate(items: list[dict], data: dict, sid: str, kind: str) -> list[str]:
+    """Dopisuje do materiałów `date` (dzień), `date_src` (manual | filename | file) i `session` (dzień zajęć albo
+    None). Zwraca listę dni zajęć tej formy w okolicy materiałów (do ręcznego przypisania)."""
+    manual = data.get("material_dates") or {}
+    days = []
+    for m in items:
+        if manual.get(m["path"]):
+            m["date"], m["date_src"] = manual[m["path"]], "manual"
+        else:
+            dt, _ = timestamps.from_filename(m["name"].rsplit("/", 1)[-1])
+            m["date"], m["date_src"] = (dt.date().isoformat(), "filename") if dt else (m["mtime"][:10], "file")
+        days.append(m["date"])
+    today = date.today()
+    lo = min([date.fromisoformat(x) for x in days] + [today - timedelta(days=120)]) - timedelta(days=SESSION_BACK_DAYS)
+    hi = max([date.fromisoformat(x) for x in days] + [today]) + timedelta(days=SESSION_AHEAD_DAYS + 14)
+    sessions = class_dates(data, sid, kind, lo, hi)
+    for m in items:
+        m["session"] = m["date"] if m["date_src"] == "manual" else match_session(m["date"], sessions)
+    return sessions
+
+
+def retarget_dates(data: dict, old: str, new: str | None) -> None:
+    """Po przeniesieniu/zmianie nazwy (new) albo usunięciu (None) pliku lub folderu — ścieżki ręcznych dat
+    (ścieżki względem folderu nauki, jak `path` materiału)."""
+    md = data.get("material_dates") or {}
+    for k in list(md):
+        if k == old or k.startswith(old + "/"):
+            v = md.pop(k)
+            if new is not None:
+                md[new + k[len(old):]] = v
+    data["material_dates"] = md
 
 
 # ---------------------------------------------------------------- tekst z plików Office

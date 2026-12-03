@@ -85,6 +85,8 @@ DEFAULT_DATA: dict[str, Any] = {
     "events": [],        # {id, subject, kind, date, time, end, room, title, notes}
     "days_off": [],      # {date, note}
     "recordings": [],    # patrz importer.py
+    # ręczne przypisanie materiału do dnia zajęć: {ścieżka materiału względem folderu nauki: "YYYY-MM-DD"}
+    "material_dates": {},
 }
 
 PALETTE = ["#4f6bed", "#d9534f", "#2e9d6a", "#c2861a", "#8a55c9", "#1f8fa8", "#c4487f", "#6b7a8f"]
