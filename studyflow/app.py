@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import (__version__, automation, backup, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
+from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
                study_time, tailnet, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
@@ -89,6 +89,7 @@ async def lifespan(_app: FastAPI):
     jobs.on_change(lambda: schedule_rebuild(2.0))
     yield
     importer.watcher.stop()
+    chat.stop_all()
     for share in tailnet.SHARES.values():
         share.stop()
 
@@ -911,6 +912,114 @@ def class_complete(sid: str, kind: str, item: dict = Body(...)):
         return {"ok": True, "mark": automation.mark_complete(sid, kind, item.get("date", ""))}
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+
+
+# ------------------------------------------------------------------ rozmowa z Claude w aplikacji (chat.py)
+
+def _chat(cid: str, request: Request | None = None) -> chat.Chat:
+    if request is not None and request.url.port:
+        chat.server_port = request.url.port
+    c = chat.get(cid)
+    if not c:
+        raise HTTPException(404, "Nie ma takiej rozmowy")
+    return c
+
+
+@app.get("/api/chat")
+def chat_list(request: Request, subject: str = "", kind: str = ""):
+    chat.server_port = request.url.port or chat.server_port
+    return {"chats": chat.list_chats(subject or None, kind or None)}
+
+
+@app.post("/api/chat")
+def chat_new(request: Request, item: dict = Body(...)):
+    chat.server_port = request.url.port or chat.server_port
+    try:
+        c = chat.create(item.get("subject", ""), item.get("kind", ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return chat.snapshot(c)
+
+
+@app.get("/api/chat/{cid}")
+def chat_get(cid: str, request: Request):
+    return chat.snapshot(_chat(cid, request))
+
+
+@app.post("/api/chat/{cid}/send")
+def chat_send(cid: str, request: Request, item: dict = Body(...)):
+    c = _chat(cid, request)
+    try:
+        c.send(str(item.get("text") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/answer")
+def chat_answer(cid: str, request: Request, item: dict = Body(...)):
+    c = _chat(cid, request)
+    try:
+        c.answer(str(item.get("ask") or ""), str(item.get("answer") or ""))
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/stop")
+def chat_stop(cid: str, request: Request):
+    _chat(cid, request).stop()
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/delete")
+def chat_delete(cid: str):
+    if not chat.delete(cid):
+        raise HTTPException(404, "Nie ma takiej rozmowy")
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/ask")
+def chat_ask(cid: str, request: Request, item: dict = Body(...)):
+    """Mostek MCP (chat_mcp.py): Claude pyta ucznia. Tylko z tokenem tej rozmowy."""
+    c = _chat(cid)
+    if not chat.check_token(c, request.headers.get("X-StudyFlow-Token")):
+        raise HTTPException(403)
+    opts = [str(o) for o in (item.get("options") or []) if str(o).strip()]
+    return {"ask": c.ask(str(item.get("question") or "").strip() or "Pytanie", opts, bool(item.get("multi")))}
+
+
+@app.post("/api/chat/{cid}/ask/{aid}/wait")
+def chat_ask_wait(cid: str, aid: str, request: Request):
+    c = _chat(cid)
+    if not chat.check_token(c, request.headers.get("X-StudyFlow-Token")):
+        raise HTTPException(403)
+    return c.wait_answer(aid)
+
+
+@app.get("/api/chat/{cid}/events")
+def chat_events(cid: str, request: Request):
+    """Strumień zdarzeń rozmowy (Server-Sent Events): najpierw cały stan, potem zmiany na bieżąco."""
+    c = _chat(cid, request)
+    q = chat.subscribe(c)
+
+    def gen():
+        try:
+            yield f"data: {json.dumps({'type': 'snapshot', 'chat': chat.snapshot(c)}, ensure_ascii=False)}\n\n"
+            while True:
+                try:
+                    ev = q.get(timeout=15)
+                except Exception:  # noqa: BLE001 — queue.Empty: podtrzymanie połączenia
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        finally:
+            chat.unsubscribe(c, q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/claude/lesson")

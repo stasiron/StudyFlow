@@ -63,6 +63,7 @@ const ICONS = {
   archive: '<rect x="3.5" y="4" width="17" height="5" rx="1.2"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>',
   download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
   move: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M9.5 13.5h6M13 11l2.5 2.5L13 16"/>',
+  send: '<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>',
   upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
 };
 function icon(name, cls) {
@@ -500,7 +501,7 @@ function viewSubject(r) {
   page.append(h("div", { class: "row between", style: "margin-bottom:22px" },
     formsBar(s, kind),
     h("div", { class: "row" },
-      btn("Rozmowa z Claude", () => openTerminal(s.id, kind), "", "chat", { title: "Otwiera okno rozmowy z Claude w folderze tych zajęć (widoczne też na telefonie)" }),
+      btn("Rozmowa z Claude", () => go(`#rozmowa/${s.id}/${kind}`), "", "chat", { title: "Rozmowa z Claude o tych zajęciach — zna nagrania i materiały" }),
       btn(fresh ? `Zrób lekcje (${fresh} nowe)` : "Zrób lekcje", () => lessonDialog(s.id, kind), "primary", "sparkles"))));
 
   const key = s.id + "/" + kind;
@@ -1622,7 +1623,8 @@ function tailnetRow({ which, title, t, st, on }) {
 }
 
 // ================================================================= RENDER + PĘTLA
-const VIEWS = { dzis: viewToday, przedmioty: viewSubjects, przedmiot: viewSubject, nagrania: viewRecordings, plan: viewPlan, ustawienia: viewSettings, czytaj: viewReader };
+const VIEWS = { dzis: viewToday, przedmioty: viewSubjects, przedmiot: viewSubject, nagrania: viewRecordings, plan: viewPlan, ustawienia: viewSettings, czytaj: viewReader,
+  rozmowa: (r) => viewChat(r) };  // chat.js
 function parseRoute() {
   const raw = (location.hash || "#dzis").slice(1) || "dzis";
   const [view, ...rest] = raw.split("/");
@@ -1637,7 +1639,7 @@ function render(force) {
   const r = parseRoute();
   document.querySelectorAll("#nav a, .nav-bottom a").forEach((a) => a.classList.toggle("on",
     r.view === "czytaj" ? (r.raw === "czytaj/index.html" ? a.dataset.view === "czytaj" : a.dataset.view === "przedmioty")
-      : a.dataset.view === r.view || (r.view === "przedmiot" && a.dataset.view === "przedmioty")));
+      : a.dataset.view === r.view || (["przedmiot", "rozmowa"].includes(r.view) && a.dataset.view === "przedmioty")));
   const un = S.data.recordings.filter((x) => x.status === "unassigned").length;
   const badge = document.getElementById("count-unassigned");
   badge.hidden = !un; badge.textContent = un;
@@ -1656,7 +1658,7 @@ function render(force) {
   const main = document.getElementById("main");
   const sig = stateSig() + (r.view === "dzis" ? "|" + nowMinOfDay() : ""); // „Dziś”: co minutę (trwa / przerwa / za ile)
   const same = rendered.key === r.raw;
-  if (!force && same && (r.view === "czytaj" || rendered.sig === sig)) return;
+  if (!force && same && (r.view === "czytaj" || r.view === "rozmowa" || rendered.sig === sig)) return; // czytnik i czat żyją same
   if (!force && same) {
     const a = document.activeElement;
     if (main.querySelector("form[data-dirty]") || (a && main.contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)
