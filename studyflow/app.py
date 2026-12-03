@@ -1369,6 +1369,18 @@ def study_time_summary(days: int = 14):
     return study_time.summary(get_store(), max(7, min(days, 90)))
 
 
+@app.post("/api/app/quit")
+def app_quit(request: Request):
+    """Zamknięcie okna projektu na prośbę instalatora / aktualizacji (`python -m studyflow --quit`).
+    Wymaga nagłówka, którego strona z innej witryny nie może wysłać bez zgody CORS."""
+    if request.headers.get("X-StudyFlow-Quit") != "1":
+        raise HTTPException(403)
+    fn = window_hooks.get("quit")
+    if fn:
+        threading.Thread(target=fn, name="quit", daemon=True).start()
+    return {"ok": bool(fn)}
+
+
 @app.post("/api/window/focus")
 def window_focus(item: dict = Body(default={})):
     """Druga próba uruchomienia aplikacji (albo klik w powiadomienie) pokazuje istniejące okno."""

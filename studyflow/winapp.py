@@ -16,6 +16,7 @@ Wszystko przez ctypes (COM), bez dodatkowych bibliotek.
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import os
 import sys
@@ -36,8 +37,32 @@ DESCRIPTION = "StudyFlow — nauka z nagrań zajęć"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyFlow"
 PROTOCOL = "studyflow"  # studyflow://open?project=…&view=… — klik w powiadomienie Windows otwiera aplikację
 PROTOCOL_KEY = rf"Software\Classes\{PROTOCOL}"
+# Instalator (Inno Setup, installer/StudyFlow.iss): ten sam AppId co w skrypcie — jego wpis w Aplikacjach
+SETUP_APP_ID = "{3C968B27-3420-4C1A-A4EA-2A24AC53A113}"
+SETUP_UNINSTALL_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_APP_ID}_is1"
+SETUP_INFO = APP_DIR / "installer.json"   # zapisuje go instalator: wersja i wybrane opcje
 
 IS_WINDOWS = sys.platform == "win32"
+
+
+# ---------------------------------------------------------------- instalator (StudyFlow-Setup.exe)
+def setup_info() -> dict | None:
+    """Opcje z instalatora ({version, desktop, autostart, whisper}) albo None — kopia z ZIP-a / git clone."""
+    try:
+        d = json.loads(SETUP_INFO.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def installed_by_setup() -> bool:
+    """Kopia z instalatora: skróty, protokół i wpis w Aplikacjach należą do niego (i jego deinstalatora)."""
+    return setup_info() is not None
+
+
+def setup_uninstaller() -> Path | None:
+    exe = APP_DIR / "unins000.exe"
+    return exe if exe.exists() else None
 
 
 # ---------------------------------------------------------------- ścieżki
@@ -101,8 +126,8 @@ def set_autostart(pid: str | None) -> str | None:
     """Włącza (dla projektu pid) albo wyłącza (None) uruchamianie StudyFlow po zalogowaniu.
     Jeden skrót = jeden projekt: włączenie dla tego projektu zastępuje poprzedni. Bez uprawnień administratora."""
     lnk = startup_shortcut()
-    if pid:
-        write_shortcut(lnk, ["--project", pid], description="StudyFlow — uruchamianie po zalogowaniu")
+    if pid:  # po zalogowaniu okno startuje schowane w zasobniku — auto-lekcje działają, nic nie wyskakuje
+        write_shortcut(lnk, ["--project", pid, "--hidden"], description="StudyFlow — uruchamianie po zalogowaniu")
     else:
         lnk.unlink(missing_ok=True)
     return pid or None
@@ -413,7 +438,14 @@ def install(desktop: bool = True) -> list[str]:
 def ensure_registered() -> None:
     """Przy każdym starcie: dorób brakujący albo zepsuty skrót w menu Start i wpis w Aplikacjach (np. po
     aktualizacji). Skrótu na pulpicie nie tworzy na nowo. Gdy menu Start wskazuje inną, działającą kopię
-    StudyFlow (np. zainstalowaną z GitHuba obok wersji deweloperskiej), zostawiamy ją — `--install` przestawia."""
+    StudyFlow (np. zainstalowaną z GitHuba obok wersji deweloperskiej), zostawiamy ją — `--install` przestawia.
+    Kopia z instalatora niczego tu nie zakłada: skróty, protokół i wpis w Aplikacjach robi instalator."""
+    if installed_by_setup():
+        upgrade_shortcuts(desktop_dir())
+        old = read_uninstall()  # wpis po dawnym instalatorze-skrypcie dla tego samego folderu → zostaje tylko nowy
+        if old and old.get("InstallLocation") == str(APP_DIR):
+            unregister_uninstall()
+        return
     lnk = start_menu_shortcut()
     try:
         info = read_shortcut(lnk) if lnk.exists() else None
@@ -425,6 +457,9 @@ def ensure_registered() -> None:
     upgrade_shortcuts(desktop_dir())
     reg = read_uninstall()
     other = reg and reg.get("InstallLocation") not in ("", str(APP_DIR)) and Path(reg["InstallLocation"]).exists()
+    setup = read_uninstall(SETUP_UNINSTALL_KEY)  # obok jest kopia z instalatora — to ona jest „tą” aplikacją
+    if setup and setup.get("InstallLocation") and Path(setup["InstallLocation"]).exists():
+        other = True
     if not other and (not reg or reg.get("DisplayVersion") != __version__ or reg.get("UninstallString") != uninstall_command()):
         register_uninstall()
     if not other and read_protocol() != protocol_command():

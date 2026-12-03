@@ -3,6 +3,7 @@
 - `pythonw -m studyflow`                  → okno wyboru projektu (skrót „StudyFlow” na pulpicie)
 - `pythonw -m studyflow --project <id>`   → okno konkretnego projektu (np. skrót „StudyFlow – Fizyka 2026”)
 - `python -m studyflow --browser`         → panel w przeglądarce (awaryjnie, gdy okno nie działa)
+- `pythonw -m studyflow --quit`           → zamyka wszystkie okna StudyFlow (instalator, aktualizacja)
 
 Każdy projekt to niezależny folder nauki (własny plan, przedmioty, nagrania, lekcje, ustawienia)
 i działa we własnym oknie i procesie. Serwer każdego okna słucha tylko na 127.0.0.1 — nic nie jest
@@ -27,9 +28,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from . import winapp
-from .config import (CONFIG_DIR, LOCAL_DIR, PACKAGE_DIR, add_project, default_data_dir, ensure_projects, load_config,
-                     remove_project, save_config, set_active_project)
+from . import __version__, winapp
+from .config import (CONFIG_DIR, LOCAL_DIR, PACKAGE_DIR, add_project, apply_uv_env, default_data_dir, ensure_projects,
+                     load_config, remove_project, save_config, set_active_project)
 
 ICON = winapp.ICON
 ICON_PNG = PACKAGE_DIR / "static" / "icon.png"
@@ -194,6 +195,75 @@ def running_port(pid: str) -> int | None:
     return None
 
 
+def _alive(pid: int) -> bool:
+    if not pid:
+        return False
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+    import ctypes  # noqa: PLC0415
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = ctypes.c_void_p
+    h = k32.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        return k32.WaitForSingleObject(ctypes.c_void_p(h), 0) == 0x102  # WAIT_TIMEOUT = wciąż działa
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(h))
+
+
+def _kill(pid: int) -> None:
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15,
+                           creationflags=0x08000000)
+        else:
+            os.kill(pid, 9)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def quit_all(timeout: float = 15) -> int:
+    """Zamyka wszystkie okna StudyFlow — dla instalatora, aktualizacji i deinstalatora.
+
+    Najpierw grzecznie (POST /api/app/quit: trwające zadania są anulowane, okna zamknięte), po `timeout` s
+    dobija to, co zostało. Zwraca liczbę procesów, które trzeba było dobić."""
+    pids: set[int] = set()
+    for f in RUN_DIR.glob("*.json") if RUN_DIR.exists() else []:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            port, pid = int(d["port"]), int(d.get("pid") or 0)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if pid and pid != os.getpid():
+            pids.add(pid)
+        if _port_busy(port):
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/quit", method="POST", data=b"{}",
+                                             headers={"Content-Type": "application/json", "X-StudyFlow-Quit": "1"})
+                urllib.request.urlopen(req, timeout=3).close()
+            except Exception:  # noqa: BLE001
+                pass
+    try:  # okno wyboru projektu nie ma serwera ani stanu do zapisania
+        lp = int((RUN_DIR / f"{LAUNCHER_ID}.pid").read_text(encoding="utf-8"))
+        if lp != os.getpid() and _alive(lp):
+            _kill(lp)
+    except (OSError, ValueError):
+        pass
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and any(_alive(p) for p in pids):
+        time.sleep(0.3)
+    left = [p for p in pids if _alive(p)]
+    for p in left:
+        _kill(p)
+    log.info("Zamykanie StudyFlow: %d okien, dobitych %d", len(pids), len(left))
+    return len(left)
+
+
 # ---------------------------------------------------------------- serwer + okno projektu
 def _start_server(port: int):
     import uvicorn  # noqa: PLC0415
@@ -217,11 +287,12 @@ def _set_window_icon(window) -> None:
         log.info("Nie ustawiono ikony okna: %s", e)
 
 
-def run_project_window(project: dict, port: int | None = None, view: str = "") -> None:
+def run_project_window(project: dict, port: int | None = None, view: str = "", hidden: bool = False,
+                       updated: bool = False) -> None:
     import webview  # noqa: PLC0415
 
     from . import app as app_module  # noqa: PLC0415
-    from . import jobs, notify  # noqa: PLC0415
+    from . import firstrun, jobs, notify  # noqa: PLC0415
     from .store import get_store  # noqa: PLC0415
     from .tray import Tray  # noqa: PLC0415
 
@@ -237,7 +308,7 @@ def run_project_window(project: dict, port: int | None = None, view: str = "") -
 
     window = webview.create_window(
         f"{project['name']} — StudyFlow", f"http://127.0.0.1:{port}/" + (f"#{view}" if view else ""), width=1320,
-        height=860, min_size=(980, 640), background_color="#F6F5F1", text_select=True)
+        height=860, min_size=(980, 640), background_color="#F6F5F1", text_select=True, hidden=hidden)
     state = {"quitting": False, "hidden_note": False, "hwnd": 0}
 
     def focus(view: str = ""):
@@ -293,8 +364,12 @@ def run_project_window(project: dict, port: int | None = None, view: str = "") -
         ("Zakończ StudyFlow", lambda: quit_app()),
     ], on_click=focus)
 
-    def quit_app():
-        if not confirm_quit():
+    def quit_app(force: bool = False):
+        if force:  # instalator / aktualizacja: bez pytania, zadania wznowią się po starcie
+            for j in jobs.list_jobs():
+                if j["status"] in ("queued", "running"):
+                    jobs.cancel(j["id"])
+        elif not confirm_quit():
             return
         state["quitting"] = True
         tray.stop()
@@ -303,6 +378,8 @@ def run_project_window(project: dict, port: int | None = None, view: str = "") -
                 w.destroy()
             except Exception:  # noqa: BLE001
                 pass
+
+    app_module.window_hooks["quit"] = lambda: quit_app(force=True)
 
     def on_closing():
         if state["quitting"]:
@@ -329,6 +406,19 @@ def run_project_window(project: dict, port: int | None = None, view: str = "") -
             pass
         if sys.platform == "win32" and tray.icon is None and tray.start():
             notify.fallback = tray.balloon
+        if updated and not state.get("updated_note"):
+            state["updated_note"] = True
+            notify.send(f"StudyFlow zaktualizowany do {__version__} ✓", "Zobacz, co nowego.",
+                        notify.open_url(project["id"], "ustawienia"), "Co nowego")
+
+    def setup_options():
+        """Opcje z instalatora (raz): autostart dla tego projektu i instalacja rozpoznawania mowy."""
+        try:
+            firstrun.apply_autostart(project["id"])
+            firstrun.apply_whisper(get_store())
+        except Exception:  # noqa: BLE001
+            log.exception("Opcje z instalatora")
+    threading.Thread(target=setup_options, name="setup-options", daemon=True).start()
 
     def notify_finished(job):
         """Transkrypcja albo lekcja (nie auto — o tych mówi automation.py) skończyła się, a okno jest schowane
@@ -559,8 +649,16 @@ def run_install(desktop: bool = True) -> None:
     _update_jump_list()
 
 
-def run_uninstall() -> None:
+def run_uninstall(quiet: bool = False) -> None:
     if sys.platform != "win32":
+        return
+    if quiet:  # wołane przez deinstalator z instalatora: tylko nasze skróty, lista skoków, autostart
+        removed = winapp.uninstall()
+        log.info("Deinstalator: usunięte skróty %d", len(removed))
+        return
+    unins = winapp.setup_uninstaller()
+    if winapp.installed_by_setup() and unins:  # kopia z instalatora → jego okno odinstalowania
+        subprocess.Popen([str(unins)], cwd=os.environ.get("TEMP") or None, close_fds=True)
         return
     if any(running_port(p["id"]) for p in load_config().projects):
         _message_box("StudyFlow jest włączony. Zamknij wszystkie jego okna i spróbuj ponownie.")
@@ -595,6 +693,10 @@ def main():
     ap.add_argument("--no-desktop", action="store_true", help="przy --install: bez skrótu na pulpicie")
     ap.add_argument("--uninstall", action="store_true", help="usuń skróty i wpis w Aplikacjach (dane zostają)")
     ap.add_argument("--url", help="studyflow://open?project=…&view=… (klik w powiadomienie Windows)")
+    ap.add_argument("--quiet", action="store_true", help="przy --uninstall: bez okienek (deinstalator)")
+    ap.add_argument("--quit", action="store_true", help="zamknij wszystkie okna StudyFlow (instalator)")
+    ap.add_argument("--hidden", action="store_true", help="okno projektu schowane w zasobniku (autostart)")
+    ap.add_argument("--updated", action="store_true", help="pierwszy start po aktualizacji („co nowego”)")
     args = ap.parse_args()
     view = ""
     if args.url:
@@ -602,11 +704,15 @@ def main():
 
     _setup_logging()
     _set_app_id()
+    apply_uv_env()
+    if args.quit:
+        quit_all()
+        return
     if args.install:
         run_install(desktop=not args.no_desktop)
         return
     if args.uninstall:
-        run_uninstall()
+        run_uninstall(quiet=args.quiet)
         return
     cfg = ensure_projects()
 
@@ -638,6 +744,8 @@ def main():
         return
 
     _register_in_background()
+    if not args.project and args.updated:  # po aktualizacji: ostatnio otwarty projekt
+        args.project = (pick(None) or {}).get("id")
     if not args.project:
         run_launcher()
         return
@@ -655,7 +763,7 @@ def main():
     set_active_project(project["id"])
     project["last_opened"] = datetime.now().isoformat(timespec="seconds")
     save_config(cfg)
-    run_project_window(project, args.port, view)
+    run_project_window(project, args.port, view, hidden=args.hidden and not view, updated=args.updated)
 
 
 def parse_url(url: str) -> tuple[str | None, str]:

@@ -47,6 +47,19 @@ MODELS_DIR = LOCAL_DIR / "models"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 
+UV_PYTHON_DIR = LOCAL_DIR / "python"    # Python pobrany przez uv dla kopii z instalatora (aplikacja i silnik mowy)
+UV_CACHE_DIR = LOCAL_DIR / "uv-cache"
+
+
+def apply_uv_env() -> None:
+    """Kopia z instalatora trzyma Pythona i pamięć podręczną uv u siebie (%LOCALAPPDATA%\\StudyFlow), żeby
+    deinstalator mógł je usunąć. Te same ustawienia ma instalator przy `uv sync`. Kopia z ZIP-a / git clone
+    zostaje przy domyślnych miejscach uv."""
+    if (PACKAGE_DIR.parent / "installer.json").exists():
+        os.environ.setdefault("UV_PYTHON_INSTALL_DIR", str(UV_PYTHON_DIR))
+        os.environ.setdefault("UV_CACHE_DIR", str(UV_CACHE_DIR))
+
+
 def default_data_dir() -> Path:
     docs = Path.home() / "Documents"
     if not docs.exists():

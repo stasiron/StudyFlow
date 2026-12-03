@@ -188,7 +188,7 @@ def test_windows_autostart_shortcut(monkeypatch, tmp_path):
     monkeypatch.setattr(winapp, "IS_WINDOWS", True)
     monkeypatch.setattr(winapp, "_autostart_cache", {})
     winapp.set_autostart("studia")
-    assert lnk.exists() and written["args"] == ["--project", "studia"]
+    assert lnk.exists() and written["args"] == ["--project", "studia", "--hidden"]  # po zalogowaniu: schowane w zasobniku
     assert winapp.autostart_project() == "studia"
     winapp.set_autostart(None)
     assert not lnk.exists() and winapp.autostart_project() is None
