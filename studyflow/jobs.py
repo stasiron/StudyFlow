@@ -38,6 +38,32 @@ class Job:
         self.finished: float | None = None
         self.proc: subprocess.Popen | None = None
         self._log_file: Path | None = None
+        self._history_file: Path | None = None
+        # etapy z czasami: [{"name", "start", "end"}] — „pobieranie 5 min, transkrypcja 3 min”
+        self.phases: list[dict] = []
+
+    def set_stage(self, stage: str, phase: bool = True):
+        """Ustawia opis etapu; gdy `phase`, zmiana nazwy zamyka poprzedni etap i zaczyna nowy (z czasem)."""
+        self.stage = stage
+        if not phase or (self.phases and self.phases[-1]["name"] == stage):
+            return
+        now = time.time()
+        if self.phases and self.phases[-1]["end"] is None:
+            self.phases[-1]["end"] = now
+        self.phases.append({"name": stage, "start": now, "end": None})
+
+    def close_phases(self, at: float | None = None):
+        if self.phases and self.phases[-1]["end"] is None:
+            self.phases[-1]["end"] = at or time.time()
+
+    def timings(self) -> dict:
+        """Ile czekało w kolejce, ile trwało i ile zajęły poszczególne etapy (sekundy)."""
+        end = self.finished or time.time()
+        out = {"wait": round((self.started or end) - self.created, 1) if self.started or self.finished else None,
+               "took": round(end - self.started, 1) if self.started else None, "phases": []}
+        for ph in self.phases:
+            out["phases"].append({"name": ph["name"], "secs": round((ph["end"] or end) - ph["start"], 1)})
+        return out
 
     def log(self, line: str):
         line = line.rstrip()
@@ -56,6 +82,7 @@ class Job:
             "status": self.status, "progress": self.progress, "stage": self.stage,
             "result": self.result, "created": self.created, "started": self.started,
             "finished": self.finished, "last": self.lines[-1] if self.lines else "",
+            "timings": self.timings(),
         }
         if with_lines:
             d["lines"] = self.lines
@@ -83,9 +110,63 @@ def _changed():
 def _register(job: Job) -> Job:
     store = get_store()
     job._log_file = store.root / ".studyflow" / "logs" / f"{datetime.now():%Y%m%d-%H%M%S}-{job.kind}-{job.id}.log"
+    job._history_file = history_file(store.root)
     with _jobs_lock:
         _jobs[job.id] = job
     return job
+
+
+HISTORY_FILE = "historia_zadan.jsonl"
+HISTORY_KEEP = 2000  # tyle ostatnich zadań trzymamy w pliku historii
+
+
+def history_file(root: Path) -> Path:
+    return root / ".studyflow" / HISTORY_FILE
+
+
+def _save_history(job: Job):
+    """Dopisuje zakończone zadanie do historii projektu (co, kiedy, ile trwało — także po restarcie)."""
+    if not job._history_file:
+        return
+    res = {k: v for k, v in (job.result or {}).items() if k in ("cost_usd", "turns", "language", "speakers")}
+    rec = {"id": job.id, "kind": job.kind, "title": job.title, "meta": job.meta, "status": job.status,
+           "created": job.created, "started": job.started, "finished": job.finished,
+           "timings": job.timings(), "result": res, "error": job.stage if job.status == "error" else None}
+    try:
+        job._history_file.parent.mkdir(parents=True, exist_ok=True)
+        with job._history_file.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        _trim_history(job._history_file)
+    except OSError:
+        log.exception("Historia zadań")
+
+
+def _trim_history(path: Path):
+    try:
+        if path.stat().st_size < 4_000_000:
+            return
+        lines = path.read_text(encoding="utf-8").splitlines()[-HISTORY_KEEP:]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def read_history(root: Path, limit: int = 200) -> list[dict]:
+    """Ostatnie zadania z historii, najnowsze pierwsze."""
+    path = history_file(root)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in reversed(lines):
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+        if len(out) >= limit:
+            break
+    return out
 
 
 def list_jobs() -> list[dict]:
@@ -175,7 +256,7 @@ def gpu_lock(job: Job):
                 if job.status == "cancelled":
                     raise RuntimeError("Anulowano") from None
                 if job.stage != "Czeka na transkrypcję w innym projekcie":
-                    job.stage = "Czeka na transkrypcję w innym projekcie"
+                    job.set_stage("Czeka na transkrypcję w innym projekcie")
                     job.progress = None
                     _changed()
                 time.sleep(3)
@@ -238,7 +319,7 @@ def _transcribe(job: Job):
             t = ev.get("type")
             if t == "progress":
                 job.progress = float(ev.get("progress", 0))
-                job.stage = ev.get("stage", job.stage)
+                job.set_stage(ev.get("stage", job.stage))
             elif t == "warning":
                 job.log("⚠ " + ev.get("message", ""))
             elif t == "error":
@@ -259,8 +340,12 @@ def _transcribe(job: Job):
         raise RuntimeError(done.get("error") or f"Proces transkrypcji zakończył się kodem {code}")
     md = Path(done["md"])
     job.result = done
+    job.close_phases()
+    t = job.timings()
+    t["took"] = round(time.time() - (job.started or time.time()), 1)
     store.update_recording(rid, status="done", transcript=store.rel(md), error=None,
-                           language=done.get("language"), speakers=done.get("speakers"))
+                           language=done.get("language"), speakers=done.get("speakers"),
+                           timings={**t, "finished": time.time()})
 
 
 def _transcription_loop():
@@ -293,7 +378,9 @@ def _execute(job: Job, fn: Callable[[Job], None], on_error: Callable[[Exception]
             on_error(e)
     finally:
         job.finished = time.time()
+        job.close_phases(job.finished)
         job.proc = None
+        _save_history(job)
         _changed()
 
 
@@ -322,7 +409,7 @@ def install_engine(variant: str) -> Job:
     def run(job: Job):
         steps = engine.install_steps(variant)
         for i, (desc, cmd) in enumerate(steps):
-            job.stage = desc
+            job.set_stage(desc)
             job.progress = i / (len(steps) + 1)
             _changed()
             if cmd[0] == "@venv":
@@ -357,7 +444,8 @@ def download_model(model: str, diarize: bool) -> Job:
             if line.startswith("@@"):
                 ev = json.loads(line[2:])
                 if ev.get("type") == "progress":
-                    job.progress, job.stage = ev.get("progress", 0), ev.get("stage", "")
+                    job.progress = ev.get("progress", 0)
+                    job.set_stage(ev.get("stage", ""))
                 elif ev.get("type") == "error":
                     err["e"] = ev.get("message")
                     job.log("✖ " + ev.get("message", ""))

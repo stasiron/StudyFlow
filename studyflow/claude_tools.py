@@ -312,7 +312,7 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
                "--output-format", "stream-json", "--verbose", "--name", title]
         job.log("[polecenie]\n" + task + "\n(+ instrukcje tworzenia lekcji StudyFlow)")
         job.progress = None
-        job.stage = "Claude pracuje…"
+        job.set_stage("Claude pracuje…")
         final: dict = {}
 
         def on_line(line: str):

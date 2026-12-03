@@ -145,6 +145,20 @@ const shortDate = (s) => { const d = parseISO(s); return `${d.getDate()} ${MONTH
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const fmtTime = (iso) => (iso ? iso.slice(11, 16) : "");
 const fmtDur = (s) => { if (!s) return ""; s = Math.round(s); const m = Math.max(1, Math.round(s / 60)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+// dokładny czas trwania: „45 s”, „3 min 12 s”, „1 h 5 min”
+const fmtSecs = (s) => { if (s == null) return ""; s = Math.round(s); if (s < 60) return `${s} s`; const m = Math.floor(s / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min${s % 60 && m < 10 ? ` ${s % 60} s` : ""}`; };
+const fmtTs = (ts) => { const d = new Date(ts * 1000); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+// „Transkrypcja 3 min · czekało 1 min” — co trwało ile (z job.timings albo recording.timings)
+function timingText(t, label) {
+  if (!t || t.took == null) return "";
+  return [`${label} ${fmtSecs(t.took)}`, t.wait >= 30 ? `czekało ${fmtSecs(t.wait)}` : null].filter(Boolean).join(" · ");
+}
+function phasesList(t) {
+  const ph = (t && t.phases || []).filter((p) => p.secs >= 1);
+  if (!ph.length) return null;
+  return h("div", { class: "phases" }, ph.map((p) => h("div", { class: "ph" }, h("span", {}, p.name), h("span", { class: "grow dots" }), h("b", {}, fmtSecs(p.secs)))));
+}
 function daysUntil(dateStr) { return Math.round((parseISO(dateStr) - parseISO(S.today)) / 86400000); }
 function countdown(dateStr) { const n = daysUntil(dateStr); return n < 0 ? "minęło" : n === 0 ? "dziś" : n === 1 ? "jutro" : n < 5 ? `za ${n} dni` : `za ${n} dni`; }
 const plural = (n, one, few, many) => `${n} ${n === 1 ? one : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) ? few : many}`;
@@ -775,6 +789,7 @@ function recRow(r) {
     h("div", { class: "grow" },
       h("div", { style: "font-weight:560" }, `${subjName(r.subject)}${r.kind && r.kind !== DEFAULT_FORM ? " · " + kindName(r.subject, r.kind) : ""}`),
       h("div", { class: "small muted" }, [r.start ? `${cap(plDate(r.start))}, ${fmtTime(r.start)}` : null, fmtDur(r.duration), r.speakers ? plural(r.speakers, "mówca", "mówców", "mówców") : null].filter(Boolean).join(" · ")),
+      r.timings && r.status === "done" ? h("div", { class: "small faint", title: (r.timings.phases || []).map((p) => `${p.name}: ${fmtSecs(p.secs)}`).join("\n") }, icon("clock"), " ", timingText(r.timings, "Transkrypcja trwała")) : null,
       r.error ? h("div", { class: "small", style: "color:var(--bad);margin-top:2px" }, r.error) : null),
     statusPill(r),
     h("div", { class: "acts" },
@@ -874,9 +889,35 @@ function viewSettings() {
     h("div", { class: "row" }, h("button", { class: "btn sm" }, "Zapisz"), btn("Otwórz folder", () => api("/api/open-folder", "POST", {}), "ghost sm", "folder"),
       btn("Inne projekty…", () => api("/api/launcher", "POST").then(() => toast("Otwieram listę projektów…")), "ghost sm", "layers")));
   page.append(section("folder", "Projekt", "Ten projekt to niezależny folder z całą nauką (wszystkie semestry). Inne projekty (np. drugi kierunek) otwierasz w osobnych oknach.", h("div", { class: "card" }, df)));
+  page.append(section("clock", "Historia zadań", "Co StudyFlow robił i ile to trwało: pobieranie, transkrypcje, lekcje Claude.", historyCard()));
   page.append(section("refresh", "Kopie zapasowe", "Robią się same: raz dziennie i zawsze przed aktualizacją StudyFlow. Leżą poza folderem aplikacji, więc aktualizacja ich nie usunie.", backupsCard()));
   page.append(h("p", { class: "small faint", style: "text-align:center;margin-top:30px" }, `StudyFlow ${S.version} · działa lokalnie na tym komputerze`));
   return page;
+}
+// Ustawienia → Historia zadań (z pliku .studyflow/historia_zadan.jsonl — przetrwa restart)
+let historyData = null;
+function historyCard() {
+  const card = h("div", { class: "card flush hist" }, h("div", { class: "small muted", style: "padding:14px" }, "Wczytuję…"));
+  const show = (list) => {
+    if (!list.length) { card.replaceChildren(emptyBox("clock", "Jeszcze nic się nie wydarzyło.")); return; }
+    const sums = {};
+    for (const j of list) if (j.status === "done" && j.timings && j.timings.took) { const k = j.kind; sums[k] = sums[k] || { n: 0, s: 0 }; sums[k].n++; sums[k].s += j.timings.took; }
+    const avg = Object.entries(sums).map(([k, v]) => h("span", { class: "pill" }, `${(JOB_KIND[k] || [k])[0]}: śr. ${fmtSecs(v.s / v.n)}`));
+    const rows = list.slice(0, 40).map((j) => {
+      const [label, ic] = JOB_KIND[j.kind] || ["Zadanie", "info"];
+      const t = j.timings || {};
+      return h("div", { class: "rec", style: "cursor:pointer", onclick: () => jobDialog(j.id) },
+        icon(j.status === "error" ? "alert" : j.status === "cancelled" ? "x" : ic),
+        h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, j.title),
+          h("div", { class: "small muted" }, [j.started ? fmtTs(j.started) : fmtTs(j.created), t.wait >= 30 ? `w kolejce ${fmtSecs(t.wait)}` : null,
+            (t.phases || []).filter((p) => p.secs >= 1).slice(0, 4).map((p) => `${p.name} ${fmtSecs(p.secs)}`).join(", ") || null].filter(Boolean).join(" · "))),
+        h("span", { class: "pill " + ({ done: "ok", error: "bad", cancelled: "" }[j.status] || "") }, j.status === "done" ? fmtSecs(t.took) : ({ error: "błąd", cancelled: "anulowano" }[j.status] || j.status)));
+    });
+    card.replaceChildren(avg.length ? h("div", { class: "row wrap", style: "padding:12px 14px;gap:6px" }, avg) : null, ...rows);
+  };
+  if (historyData) show(historyData);
+  api("/api/jobs/history?limit=300").then((r) => { historyData = r.jobs; show(r.jobs); }).catch(() => {});
+  return card;
 }
 function semesterSettingsCard() {
   const sem = S.data.semester, hist = S.data.semesters || [];
@@ -1282,8 +1323,13 @@ async function jobDialog(id) {
   const j = await api(`/api/jobs/${id}`);
   const running = ["queued", "running"].includes(j.status);
   const cost = j.result && j.result.cost_usd ? ` · koszt ok. ${j.result.cost_usd.toFixed(2)} USD z limitu subskrypcji` : "";
+  const t = j.timings || {};
+  const when = [j.started ? `start ${fmtTs(j.started)}` : null, t.took != null ? (running ? `trwa ${fmtSecs(t.took)}` : `trwało ${fmtSecs(t.took)}`) : null,
+    t.wait >= 5 ? `w kolejce ${fmtSecs(t.wait)}` : null].filter(Boolean).join(" · ");
   modal(h("h2", {}, j.title),
     h("p", { class: "lead" }, ({ queued: "Czeka w kolejce", running: j.stage || "W toku…", done: "Gotowe" + cost, error: "Nie udało się", cancelled: "Anulowano" })[j.status]),
+    when ? h("p", { class: "small muted" }, icon("clock"), " ", when) : null,
+    phasesList(t),
     j.status === "error" ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, j.stage || "Błąd")) : null,
     j.result && j.result.text ? h("div", { class: "card small", style: "white-space:pre-wrap;max-height:220px;overflow:auto" }, j.result.text) : null,
     h("details", { class: "adv" }, h("summary", {}, "Szczegóły techniczne"), h("div", {}, h("pre", { class: "log" }, (j.lines || []).join("\n")))),
@@ -1304,6 +1350,8 @@ function renderActivity() {
       h("div", { class: "t" }, icon(running ? "loader" : queued ? "clock" : j.status === "done" ? "check" : j.status === "error" ? "alert" : ic, running ? "spin" : ""),
         j.status === "error" ? "Błąd: " + label.toLowerCase() : label),
       h("div", { class: "s" }, sub),
+      running && j.timings && j.timings.took >= 5 ? h("div", { class: "s faint" }, `${j.stage && j.stage !== "Start" ? j.stage + " · " : ""}${fmtSecs(j.timings.took)}`)
+        : j.status === "done" && j.timings ? h("div", { class: "s faint" }, `trwało ${fmtSecs(j.timings.took)}`) : null,
       running || queued ? h("div", { class: "progress" + (indet || queued ? " indet" : "") }, h("i", { style: { width: `${Math.round((j.progress || 0) * 100)}%` } })) : null);
   }));
 }

@@ -752,12 +752,21 @@ def delete_recording(rid: str):
 
 # ------------------------------------------------------------------ zadania
 
+@app.get("/api/jobs/history")
+def job_history(limit: int = 200):
+    """Zakończone zadania tego projektu (także sprzed restartu) — co, kiedy i ile trwało."""
+    return {"jobs": jobs.read_history(get_store().root, max(1, min(limit, 2000)))}
+
+
 @app.get("/api/jobs/{jid}")
 def job_detail(jid: str):
     job = jobs.get_job(jid)
-    if not job:
-        raise HTTPException(404)
-    return job.to_dict(with_lines=True)
+    if job:
+        return job.to_dict(with_lines=True)
+    for rec in jobs.read_history(get_store().root, 2000):  # zadanie sprzed restartu: bez logu, z czasami
+        if rec.get("id") == jid:
+            return {**rec, "stage": rec.get("error") or "", "lines": [], "progress": 1.0}
+    raise HTTPException(404)
 
 
 @app.post("/api/jobs/{jid}/cancel")
