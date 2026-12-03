@@ -36,7 +36,7 @@ from typing import Any
 from .claude_tools import claude_exe, class_title, clean_env
 from .config import PACKAGE_DIR
 from .media import NO_WINDOW
-from .store import LANGS, get_store, new_id
+from .store import LANGS, PL_ONLY_RULE, get_store, new_id
 from .workspace import ensure_class
 
 log = logging.getLogger("studyflow.chat")
@@ -430,6 +430,8 @@ def system_prompt(subject: str, kind: str) -> str:
         base = ""
     text = base.replace("{PRZEDMIOT}", subj["name"]).replace("{FORMA}", store.form_name(subject, kind)) \
         .replace("{JEZYK}", LANGS.get(lang["study_language"], lang["study_language"]))
+    if lang.get("terminology") == "pl-only":
+        text += "\n" + PL_ONLY_RULE
     # jedna linia i bez znaków specjalnych cmd.exe: na Windows `claude` to claude.cmd, a cmd.exe ucina
     # argumenty wieloliniowe i rozwija %ZMIENNE%
     lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("<!--")]

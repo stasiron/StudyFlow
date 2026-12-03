@@ -77,9 +77,12 @@ Stosuj ustawienia z polecenia:
   - `polskie terminy` → używaj polskich nazw; angielski odpowiednik tylko w słowniczku
     (`reference/slowniczek.html`) i przy pierwszym wystąpieniu jako `<span class="en">(ang. …)</span>`;
   - `angielskie terminy` → terminy po angielsku, wyjaśnienia w języku nauki;
-  - `polski termin + angielski w nawiasie` → zawsze oba.
+  - `polski termin + angielski w nawiasie` → zawsze oba;
+  - `wyłącznie polskie — bez angielskich słówek` → tylko polskie nazwy, bez `(ang. …)`, angielskich wtrąceń
+    i odpowiedników — także w słowniczku i quizach. Angielskie słowa z zajęć przekładasz na polskie.
 - Słowniczek prowadź zawsze, gdy zajęcia są w innym języku niż nauka: termin, odpowiednik,
-  jednozdaniowa definicja, data zajęć, na których padł. Trzymaj się go konsekwentnie we wszystkich lekcjach.
+  jednozdaniowa definicja, data zajęć, na których padł (przy „wyłącznie polskie”: termin i definicja, bez
+  odpowiednika). Trzymaj się go konsekwentnie we wszystkich lekcjach.
 
 ## Misja
 

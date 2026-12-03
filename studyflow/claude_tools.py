@@ -23,7 +23,7 @@ from pathlib import Path
 from . import jobs, materials
 from .media import NO_WINDOW
 from .config import active_project
-from .store import LANGS, TERMINOLOGY, get_store
+from .store import LANGS, PL_ONLY_RULE, TERMINOLOGY, get_store
 from .site import COURSE_FILE
 from .workspace import ensure_class, skill_text
 
@@ -280,6 +280,7 @@ def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str
         f"nazwa folderu mówi, do czego służy materiał:\n{mlist}\n\n"
         f"Ustawienia: język zajęć — {LANGS[lang['class_language']]}; język nauki (lekcji) — "
         f"{LANGS[lang['study_language']]}; terminologia — {TERMINOLOGY[lang['terminology']]}.\n"
+        f"{PL_ONLY_RULE + chr(10) if lang['terminology'] == 'pl-only' else ''}"
         f"Słowniczek / słowa kluczowe przedmiotu podane przez studenta:\n{glossary}\n\n"
         "Pracujesz bez rozmowy z użytkownikiem (tryb w tle): nie zadawaj pytań — jeśli MISSION.md jest pusty, "
         "zapisz roboczą misję wynikającą z przedmiotu i zaznacz w NOTES.md, że użytkownik ma ją potwierdzić. "

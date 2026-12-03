@@ -39,9 +39,15 @@ EVENT_KINDS: dict[str, str] = {
 LANGS = {"en": "angielski", "pl": "polski", "auto": "wykryj automatycznie"}
 TERMINOLOGY = {
     "pl": "polskie terminy (angielskie w słowniczku)",
+    "pl-only": "wyłącznie polskie — bez angielskich słówek",
     "en": "angielskie terminy",
     "pl+en": "polski termin + angielski w nawiasie",
 }
+
+# „wyłącznie polskie”: dopisywane do poleceń lekcji i rozmowy (bez znaków specjalnych cmd.exe: %^"!)
+PL_ONLY_RULE = ("Pisz wyłącznie po polsku: żadnych angielskich odpowiedników, wtrąceń ani nawiasów (ang. …), "
+                "także w słowniczku — tam tylko polskie terminy z definicjami. Angielskie słowa z zajęć przekładaj "
+                "na polskie nazwy.")
 
 SUBJECTS_DIR = "przedmioty"
 INBOX_DIR = "inbox"

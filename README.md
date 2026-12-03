@@ -23,6 +23,8 @@ ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włącz
 - **Odinstalowanie** z *Ustawienia → Aplikacje* pyta, czy usunąć też silnik mowy z modelami i ustawienia
   (z rozmiarami). Twoje projekty zostają zawsze.
 - **Licencja MIT** i lista licencji użytych części (*Ustawienia → O programie*, plik `THIRD_PARTY_NOTICES.md`).
+- **Nauka wyłącznie po polsku:** nowa opcja *Terminy w lekcjach → wyłącznie polskie — bez angielskich słówek*.
+  Lekcje, słowniczek i rozmowa z Claude są wtedy w całości po polsku, bez „(ang. …)”.
 
 ## Co nowego w 0.6.0
 
@@ -232,8 +234,10 @@ Anthropic, własnym kontem. StudyFlow nie jest produktem Anthropic ani nie jest 
 ## Język
 
 Ustawiasz osobno: język zajęć (dla Whispera), język nauki i terminologię
-(polskie terminy / angielskie / polski + angielski w nawiasie). Każdy przedmiot może to nadpisać.
-Przykład: studia po angielsku, nauka po polsku z polskimi terminami — albo wszystko po polsku.
+(polskie terminy z angielskimi w słowniczku / **wyłącznie polskie — bez angielskich słówek** / angielskie /
+polski + angielski w nawiasie). Każdy przedmiot może to nadpisać.
+Przykład: studia po angielsku, nauka po polsku z polskimi terminami — albo wszystko po polsku, bez żadnych
+angielskich wtrąceń (*Ustawienia → Język → Terminy w lekcjach: wyłącznie polskie*).
 
 ## Gdzie są pliki
 

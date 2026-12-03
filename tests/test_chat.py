@@ -270,3 +270,20 @@ def test_mcp_bad_token_and_no_url(fake_app):
     url, _ = fake_app
     assert "Nie udało się zapytać" in chat_mcp.ask({"pytanie": "?"}, url, "zly")
     assert "brak połączenia" in chat_mcp.ask({"pytanie": "?"}, "", "")
+
+
+def test_polish_only_terminology_reaches_lesson_and_chat(proj):
+    """„Wyłącznie polskie”: zakaz angielskich słówek w poleceniu lekcji i w rozmowie; domyślnie go nie ma."""
+    from studyflow import claude_tools
+    from studyflow.store import PL_ONLY_RULE, TERMINOLOGY
+    assert "pl-only" in TERMINOLOGY
+    assert PL_ONLY_RULE not in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
+    assert "wyłącznie po polsku" not in chat.system_prompt("fiz", "ogolny")
+
+    proj.update(lambda d: d["settings"].update(terminology="pl-only"))
+    assert PL_ONLY_RULE in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
+    p = chat.system_prompt("fiz", "ogolny")
+    assert "wyłącznie po polsku" in p and "\n" not in p and not any(ch in p for ch in '%^"!')
+
+    proj.update(lambda d: d["subjects"][0].update(terminology="en"))  # przedmiot może mieć własne ustawienie
+    assert PL_ONLY_RULE not in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
