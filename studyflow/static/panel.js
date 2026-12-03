@@ -385,6 +385,22 @@ function todoItems() {
     out.push(item("sparkles", "", `${subjName(sid)}${kind !== DEFAULT_FORM ? " · " + kindName(sid, kind) : ""}`, plural(rs.length, "nowa transkrypcja", "nowe transkrypcje", "nowych transkrypcji") + " bez lekcji",
       btn("Zrób lekcje", () => lessonDialog(sid, kind), "soft sm")));
   }
+  const recentDays = {};
+  for (const r of S.data.recordings) {
+    const day = (r.start || "").slice(0, 10);
+    if (!r.subject || r.status === "unassigned" || r.lessons_made || !day || daysUntil(day) < -7 || day > S.today) continue;
+    if (classMark(r.subject, r.kind, day)) continue;
+    recentDays[`${r.subject}|${r.kind}|${day}`] = true;
+  }
+  for (const key of Object.keys(recentDays).sort().reverse().slice(0, 4)) {
+    const [sid, kind, day] = key.split("|");
+    out.push(item("check", "", `${subjName(sid)} · ${kindName(sid, kind)}, ${dayLabel(day)}`, "Masz już wszystko z tych zajęć? „Komplet” — a lekcja zrobi się sama.",
+      completeButton(sid, kind, day)));
+  }
+  for (const m of (S.data.class_marks || []).filter((x) => ["running", "waiting", "error"].includes(x.state))) {
+    out.push(item(m.state === "error" ? "alert" : "sparkles", m.state === "error" ? "warn" : "", `${subjName(m.subject)} · ${kindName(m.subject, m.kind)}, ${dayLabel(m.date)}`,
+      m.state === "error" ? (m.error || "Auto-lekcja się nie udała") : "Auto-lekcja", completeButton(m.subject, m.kind, m.date)));
+  }
   if (ENGINE && !ENGINE.installed) out.push(item("cpu", "", "Zainstaluj rozpoznawanie mowy", "Bez tego nagrania nie zamienią się w tekst.", btn("Ustawienia", () => go("#ustawienia"), "sm")));
   if (activeSubjects().length && !curSchedule().length) out.push(item("calendar", "", "Ułóż plan zajęć", "Dzięki niemu nagrania przypiszą się same.", btn("Plan zajęć", () => go("#plan"), "sm")));
   return out;
@@ -504,15 +520,71 @@ async function loadClass(key) {
     return true;
   } catch { return false; }
 }
+// ---------------------------------------------------------------- „Komplet”: wszystko z zajęć jest w StudyFlow → auto-lekcja
+const classMark = (sid, kind, day) => (S.data.class_marks || []).find((m) => m.subject === sid && m.kind === kind && m.date === day);
+function completeButton(s, kind, day) {
+  const sid = s.id || s;
+  const m = classMark(sid, kind, day);
+  const undo = () => api(`/api/class/${sid}/${kind}/complete`, "POST", { date: day, undo: true }).then(refresh);
+  if (!m) return btn("Komplet", () => completeDialog(sid, kind, day), "ghost sm", "check",
+    { title: "Wszystko z tych zajęć (nagranie, materiały) jest już w StudyFlow — zrób z tego lekcję automatycznie" });
+  const wrap = (...k) => h("span", { class: "mark-state" }, ...k);
+  if (m.state === "waiting") return wrap(h("span", { class: "pill acc", title: "Lekcja ruszy sama, gdy nagranie z tych zajęć zamieni się w tekst" }, icon("clock"), "Komplet · czeka na transkrypcję"), iconBtn("x", "Cofnij „Komplet”", undo));
+  if (m.state === "running") return wrap(h("span", { class: "pill acc" }, icon("loader", "spin"), "Claude robi lekcję…"));
+  if (m.state === "done") return wrap(h("span", { class: "pill ok" }, icon("check"), "Komplet · lekcja gotowa"),
+    m.lesson ? btn("Otwórz", () => go(readerHref(m.lesson)), "soft sm", "sparkles") : null);
+  if (m.state === "off") return wrap(h("span", { class: "pill ok", title: "Auto-lekcje są wyłączone w Ustawieniach → Automatyzacja" }, icon("check"), "Komplet"),
+    btn("Zrób lekcję", () => lessonDialog(sid, kind), "soft sm", "sparkles"), iconBtn("x", "Cofnij „Komplet”", undo));
+  return wrap(h("span", { class: "pill bad", title: m.error || "" }, icon("alert"), "Lekcja się nie udała"),
+    btn("Ponów", () => api(`/api/class/${sid}/${kind}/complete`, "POST", { date: day }).then(() => { toast("Próbuję jeszcze raz"); refresh(); }), "soft sm", "refresh"),
+    iconBtn("x", "Cofnij „Komplet”", undo));
+}
+async function completeDialog(sid, kind, day) {
+  const recs = S.data.recordings.filter((r) => r.subject === sid && r.kind === kind && (r.start || "").slice(0, 10) === day);
+  const key = sid + "/" + kind;
+  if (!classCache[key]) await loadClass(key);
+  const mats = (((classCache[key] || {}).data || {}).materials || []).filter((m) => m.session === day);
+  const auto = S.data.settings.auto_lessons !== false;
+  const li = (ic, text, pill) => h("div", { class: "row", style: "gap:8px" }, icon(ic, "faint"), h("span", { class: "grow" }, text), pill);
+  const pending = recs.some((r) => ["ready", "queued", "transcribing"].includes(r.status));
+  modal(h("h2", {}, `Komplet: ${subjName(sid)} · ${kindName(sid, kind)}, ${dayLabel(day)}`),
+    h("p", { class: "lead" }, auto
+      ? "Wszystko z tych zajęć jest już w StudyFlow? Claude zrobi z tego lekcję w tle, a gdy skończy, dostaniesz powiadomienie w rogu ekranu."
+      : "Oznaczysz zajęcia jako kompletne. Auto-lekcje są wyłączone (Ustawienia → Automatyzacja), więc lekcję zrobisz sam przyciskiem."),
+    h("div", { class: "card stack small", style: "gap:8px;margin-bottom:14px" },
+      recs.length ? recs.map((r) => li("mic", `Nagranie ${fmtTime(r.start)}${r.duration ? " · " + fmtDur(r.duration) : ""}`, statusPill(r))) : li("mic", "Brak nagrania z tego dnia", null),
+      mats.length ? mats.map((m) => li(MAT_TYPE[m.type] || "doc", m.name, null)) : li("doc", "Brak materiałów przypisanych do tych zajęć", null)),
+    pending && auto ? h("p", { class: "small muted" }, icon("clock"), " Nagranie nie ma jeszcze tekstu — lekcja ruszy sama po transkrypcji.") : [],
+    !recs.length && !mats.length ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, "Nie ma tu jeszcze niczego, z czego Claude mógłby zrobić lekcję.")) : [],
+    acts(btn("Anuluj", closeModal, "ghost"), btn(auto ? "Komplet — zrób lekcję" : "Oznacz jako komplet", async () => {
+      const r = await api(`/api/class/${sid}/${kind}/complete`, "POST", { date: day });
+      closeModal();
+      const st = r.mark && r.mark.state;
+      toast(st === "running" ? "Claude robi lekcję w tle — powiadomię Cię, gdy będzie gotowa." : st === "waiting" ? "Lekcja ruszy po transkrypcji nagrania." : st === "error" ? (r.mark.error || "Nie udało się") : "Zapisano", 7000);
+      refresh();
+    }, "primary", "check", { disabled: !recs.length && !mats.length ? true : null })));
+}
+
 function classCols(s, kind, d) {
-  const days = d.days.length ? d.days.map((day) => {
+  // dni z nagraniami/lekcjami + ostatnie zajęcia z planu (np. same materiały) — przy każdym „Komplet”
+  const known = new Set(d.days.map((x) => x.date));
+  const recent = (d.material_sessions || []).filter((x) => x <= S.today && daysUntil(x) >= -21 && !known.has(x));
+  const allDays = [...d.days, ...recent.map((x) => ({ date: x, recordings: [], lessons: [], planned: true }))].sort((a, b) => b.date.localeCompare(a.date));
+  const matsBy = {};
+  for (const m of d.materials || []) if (m.session) matsBy[m.session] = (matsBy[m.session] || 0) + 1;
+  const days = allDays.length ? allDays.map((day) => {
     const dd = parseISO(day.date);
+    const nm = matsBy[day.date];
     return h("div", { class: "day-block" },
       h("div", { class: "d" }, `${dd.getDate()} ${MONTHS[dd.getMonth()]}`, h("span", {}, WEEKDAYS[(dd.getDay() + 6) % 7])),
-      h("div", {},
+      h("div", { class: "grow" },
         day.recordings.map((r) => h("div", { class: "item" }, icon("mic", "faint"), h("span", {}, `${fmtTime(r.start)}${r.duration ? " · " + fmtDur(r.duration) : ""}`), statusPill(r),
           r.transcript_path ? btn("Transkrypcja", () => go(readerHref(r.transcript_path)), "soft sm", "doc") : null)),
-        day.lessons.map((l) => h("div", { class: "item" }, icon("sparkles", "faint"), h("a", { href: readerHref(l.path) }, l.title)))));
+        day.planned && !nm ? h("div", { class: "item small muted" }, icon("calendar", "faint"), "Zajęcia z planu — bez nagrania") : null,
+        nm ? h("div", { class: "item small muted" }, icon("folder", "faint"), h("a", { href: "#", onclick: (e) => { e.preventDefault(); localStorage.setItem("sf.matMode." + s.id + "/" + kind, "session"); matVDir[s.id + "/" + kind] = day.date; render(true); } },
+          plural(nm, "materiał", "materiały", "materiałów"))) : null,
+        day.lessons.map((l) => h("div", { class: "item" }, icon("sparkles", "faint"), h("a", { href: readerHref(l.path) }, l.title))),
+        day.date <= S.today ? h("div", { class: "item mark" }, completeButton(s, kind, day.date)) : null));
   }) : [emptyBox("mic", "Jeszcze nie ma nagrań z tych zajęć.")];
   const lessons = [...d.lessons].reverse();
   const evs = S.data.events.filter((e) => e.subject === s.id && e.date >= S.today).sort((a, b) => a.date.localeCompare(b.date));
@@ -994,6 +1066,7 @@ function viewSettings() {
   page.append(section("users", ["Kto mówi", h("button", { class: "help-btn", type: "button", title: "Jak to zrobić? (krok po kroku)",
     onclick: () => helpDialog("whisper", "diarize") }, "?")], "Oddziela wypowiedzi prowadzącego od pytań i komentarzy studentów.", speakersCard()));
   page.append(section("sparkles", ["Claude", helpBtn("claude")], "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
+  page.append(section("sparkles", "Automatyzacja", "Lekcje, które robią się same, i powiadomienia w rogu ekranu — także gdy pracujesz w innym programie.", automationCard()));
   page.append(section("phone", "Telefon i Tailnet", "Co ma się samo włączać przy otwarciu tego projektu. Domyślnie nic — samo otwarcie aplikacji nie zużywa tokenów Claude.", remoteCard()));
 
   page.append(section("calendar", "Semestr", "Na koniec semestru zmienia się plan: część przedmiotów przechodzi dalej, reszta trafia do archiwum.", semesterSettingsCard()));
@@ -1012,6 +1085,20 @@ function viewSettings() {
   page.append(section("refresh", "Kopie zapasowe", "Robią się same: raz dziennie i zawsze przed aktualizacją StudyFlow. Leżą poza folderem aplikacji, więc aktualizacja ich nie usunie.", backupsCard()));
   page.append(h("p", { class: "small faint", style: "text-align:center;margin-top:30px" }, `StudyFlow ${S.version} · działa lokalnie na tym komputerze`));
   return page;
+}
+function automationCard() {
+  const st = S.data.settings;
+  const f = h("form", { class: "form", "data-autosave": "", onsubmit: (e) => e.preventDefault() },
+    h("div", { class: "wide" }, toggle("auto_lessons", st.auto_lessons !== false, "Auto-lekcje po „Komplet”",
+      "Gdy przy zajęciach klikniesz „Komplet” (nagranie i materiały są już dodane), Claude sam zrobi z nich lekcję. Korzysta z limitu Twojej subskrypcji Claude.")),
+    h("div", { class: "wide" }, toggle("notifications", st.notifications !== false, "Powiadomienia Windows",
+      "„Lekcja gotowa”, „Transkrypcja gotowa” w prawym dolnym rogu ekranu, gdy StudyFlow nie jest na wierzchu. Klik otwiera lekcję.")),
+    h("div", { class: "wide" }, toggle("keep_in_tray", st.keep_in_tray !== false, "Po zamknięciu okna działaj w tle",
+      "Zamknięcie okna chowa StudyFlow do zasobnika (ikona przy zegarze) — transkrypcje i auto-lekcje robią się dalej. Pełne wyjście: prawy przycisk na ikonie → Zakończ.")));
+  for (const name of ["auto_lessons", "notifications", "keep_in_tray"]) {
+    f[name].addEventListener("change", async () => { await api("/api/settings", "POST", { [name]: f[name].checked }); toast("Zapisano"); refresh(); });
+  }
+  return h("div", { class: "card" }, f);
 }
 // Ustawienia → Historia zadań (z pliku .studyflow/historia_zadan.jsonl — przetrwa restart)
 let historyData = null;

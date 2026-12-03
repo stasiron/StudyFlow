@@ -65,6 +65,9 @@ DEFAULT_DATA: dict[str, Any] = {
         "tailnet_site": False,        # przy otwarciu projektu: strona nauki w sieci Tailscale
         "tailnet_panel": False,       # przy otwarciu projektu: panel sterowania (budzenie rozmów Claude) w Tailscale
         "site_repo": "",              # repozytorium GitHub strony do hostowania („Zaktualizuj układ stron”)
+        "auto_lessons": True,         # „Komplet” na zajęciach → StudyFlow sam robi lekcję (automation.py)
+        "notifications": True,        # powiadomienia Windows (lekcja gotowa, transkrypcja gotowa w tle)
+        "keep_in_tray": True,         # zamknięcie okna chowa StudyFlow do zasobnika — praca trwa w tle
         "engine": {
             "model": "large-v3",
             "device": "auto",         # auto | cuda | cpu
@@ -87,6 +90,8 @@ DEFAULT_DATA: dict[str, Any] = {
     "recordings": [],    # patrz importer.py
     # ręczne przypisanie materiału do dnia zajęć: {ścieżka materiału względem folderu nauki: "YYYY-MM-DD"}
     "material_dates": {},
+    # „Komplet” na dniu zajęć: {subject, kind, date, marked_at, state, job, lesson, error} — patrz automation.py
+    "class_marks": [],
 }
 
 PALETTE = ["#4f6bed", "#d9534f", "#2e9d6a", "#c2861a", "#8a55c9", "#1f8fa8", "#c4487f", "#6b7a8f"]

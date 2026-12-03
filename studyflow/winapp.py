@@ -34,6 +34,8 @@ APP_DIR = PACKAGE_DIR.parent
 ICON = PACKAGE_DIR / "resources" / "icon" / "studyflow.ico"
 DESCRIPTION = "StudyFlow — nauka z nagrań zajęć"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyFlow"
+PROTOCOL = "studyflow"  # studyflow://open?project=…&view=… — klik w powiadomienie Windows otwiera aplikację
+PROTOCOL_KEY = rf"Software\Classes\{PROTOCOL}"
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -322,6 +324,52 @@ def register_uninstall(key_path: str | None = None) -> None:
             winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, 1)
 
 
+def protocol_command() -> str:
+    return f'"{gui_python()}" -m studyflow --url "%1"'
+
+
+def register_protocol() -> None:
+    """Adres studyflow:// (HKCU, bez uprawnień administratora) — z niego korzystają powiadomienia Windows."""
+    import winreg  # noqa: PLC0415
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY, 0, winreg.KEY_WRITE) as k:
+        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "URL:StudyFlow")
+        winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY + r"\DefaultIcon", 0, winreg.KEY_WRITE) as k:
+        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f"{ICON},0")
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY + r"\shell\open\command", 0,
+                            winreg.KEY_WRITE) as k:
+        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, protocol_command())
+
+
+def read_protocol() -> str | None:
+    import winreg  # noqa: PLC0415
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY + r"\shell\open\command") as k:
+            return winreg.QueryValueEx(k, "")[0]
+    except OSError:
+        return None
+
+
+def unregister_protocol() -> None:
+    import winreg  # noqa: PLC0415
+    for sub in (r"\shell\open\command", r"\shell\open", r"\shell", r"\DefaultIcon", ""):
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY + sub)
+        except OSError:
+            pass
+
+
+def is_foreground(hwnd: int) -> bool:
+    """Czy to okno jest teraz na wierzchu (użytkownik w nim pracuje)."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.restype = ctypes.c_void_p
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    fg = user32.GetForegroundWindow()
+    return bool(fg) and (fg == hwnd or user32.GetAncestor(ctypes.c_void_p(fg), 3) == hwnd)  # GA_ROOTOWNER
+
+
 def read_uninstall(key_path: str | None = None) -> dict | None:
     key_path = key_path or UNINSTALL_KEY
     import winreg  # noqa: PLC0415
@@ -379,6 +427,8 @@ def ensure_registered() -> None:
     other = reg and reg.get("InstallLocation") not in ("", str(APP_DIR)) and Path(reg["InstallLocation"]).exists()
     if not other and (not reg or reg.get("DisplayVersion") != __version__ or reg.get("UninstallString") != uninstall_command()):
         register_uninstall()
+    if not other and read_protocol() != protocol_command():
+        register_protocol()
 
 
 def is_installed_copy() -> bool:
@@ -406,6 +456,7 @@ def uninstall() -> list[str]:
             removed.append(str(lnk))
     set_jump_list([])
     unregister_uninstall()
+    unregister_protocol()
     return removed
 
 

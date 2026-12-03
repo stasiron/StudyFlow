@@ -6,13 +6,13 @@ from studyflow import materials
 
 
 def _add(st, name, when: datetime, sub=""):
-    base = materials.folder(st, "fiz", "ogolne")
+    base = materials.folder(st, "fiz", "ogolny")
     p = materials.save(base, name, io.BytesIO(b"x"), sub, when.timestamp())
     return p
 
 
 def _plan(st, weekday=0):
-    st.update(lambda d: d["schedule"].append({"id": "c1", "subject": "fiz", "kind": "ogolne", "weekday": weekday,
+    st.update(lambda d: d["schedule"].append({"id": "c1", "subject": "fiz", "kind": "ogolny", "weekday": weekday,
                                               "start": "10:00", "end": "11:30", "repeat": "weekly"}))
 
 
@@ -31,8 +31,8 @@ def test_annotate_uses_mtime_filename_and_manual(proj):
     _add(st, "notatki.pdf", datetime(2026, 3, 10, 18, 0))           # wtorek → poniedziałek 9.03
     _add(st, "tablica_2026-03-16.jpg", datetime(2026, 5, 1, 12, 0))  # data z nazwy wygrywa z mtime
     p = _add(st, "inne.pdf", datetime(2026, 3, 3, 9, 0), "")
-    items = materials.list_materials(st, "fiz", "ogolne")
-    sessions = materials.annotate(items, st.snapshot(), "fiz", "ogolne")
+    items = materials.list_materials(st, "fiz", "ogolny")
+    sessions = materials.annotate(items, st.snapshot(), "fiz", "ogolny")
     by = {m["name"]: m for m in items}
     assert by["notatki.pdf"]["date"] == "2026-03-10" and by["notatki.pdf"]["session"] == "2026-03-09"
     assert by["tablica_2026-03-16.jpg"]["date_src"] == "filename"
@@ -41,8 +41,8 @@ def test_annotate_uses_mtime_filename_and_manual(proj):
 
     key = st.rel(p)
     st.update(lambda d: d["material_dates"].__setitem__(key, "2026-03-16"))
-    items = materials.list_materials(st, "fiz", "ogolne")
-    materials.annotate(items, st.snapshot(), "fiz", "ogolne")
+    items = materials.list_materials(st, "fiz", "ogolny")
+    materials.annotate(items, st.snapshot(), "fiz", "ogolny")
     m = next(x for x in items if x["name"] == "inne.pdf")
     assert m["date_src"] == "manual" and m["session"] == "2026-03-16"
 

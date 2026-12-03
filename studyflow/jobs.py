@@ -93,10 +93,17 @@ _jobs: dict[str, Job] = {}
 _jobs_lock = threading.Lock()
 _tq: "queue.Queue[str]" = queue.Queue()
 _on_change: list[Callable[[], None]] = []
+_on_finish: list[Callable[["Job"], None]] = []
 
 
 def on_change(fn: Callable[[], None]):
     _on_change.append(fn)
+
+
+def on_finish(fn: Callable[["Job"], None]):
+    """fn(job) po zakończeniu zadania (gotowe, błąd albo anulowane) — np. auto-lekcje, powiadomienia."""
+    if fn not in _on_finish:
+        _on_finish.append(fn)
 
 
 def _changed():
@@ -382,6 +389,11 @@ def _execute(job: Job, fn: Callable[[Job], None], on_error: Callable[[Exception]
         job.proc = None
         _save_history(job)
         _changed()
+        for fn in list(_on_finish):
+            try:
+                fn(job)
+            except Exception:  # noqa: BLE001
+                log.exception("on_finish")
 
 
 def start_background(job: Job, fn: Callable[[Job], None]) -> Job:

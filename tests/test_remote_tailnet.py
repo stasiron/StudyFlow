@@ -101,11 +101,12 @@ def test_autostart_skips_when_session_already_running(env, monkeypatch):
 
 
 def test_lesson_prompt_only_via_explicit_request():
-    """Jedyne miejsce, które wysyła polecenie do Claude w tle, to endpoint „Zrób lekcje”."""
+    """Polecenia do Claude w tle wysyłają tylko: endpoint „Zrób lekcje” i auto-lekcje po kliknięciu „Komplet”
+    na zajęciach (automation.py — też świadoma decyzja użytkownika, można je wyłączyć w Ustawieniach)."""
     from pathlib import Path
     src = (Path(__file__).parent.parent / "studyflow").rglob("*.py")
     users = [p.name for p in src if "lesson_job(" in p.read_text(encoding="utf-8") and p.name != "claude_tools.py"]
-    assert users == ["app.py"]
+    assert sorted(users) == ["app.py", "automation.py"]
 
 
 # ---------------------------------------------------------------- serwer strony w tailnecie

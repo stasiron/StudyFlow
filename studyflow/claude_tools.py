@@ -289,7 +289,7 @@ def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str
 
 
 def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = "",
-               next_n: str | None = None, feedback: str = "") -> jobs.Job:
+               next_n: str | None = None, feedback: str = "", meta: dict | None = None) -> jobs.Job:
     from . import site  # noqa: PLC0415
 
     exe = claude_exe()
@@ -301,7 +301,7 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
     what = {"plan": "Plan kursu i lekcja 1", "extend": "Nowe zajęcia w planie", "next": f"Lekcja {next_n}"}[mode]
     title = f"{what}: " + class_title(subject_id, kind)
     job = jobs._register(jobs.Job("lesson", title, {"subject": subject_id, "kind": kind, "mode": mode,
-                                                     "transcripts": transcripts}))
+                                                     "transcripts": transcripts, **(meta or {})}))
     task = lesson_prompt(subject_id, kind, transcripts, extra, next_n, feedback)
     prompt = f"{task}\n---\nInstrukcje tworzenia lekcji (stosuj je):\n\n{skill_text()}\n"
 

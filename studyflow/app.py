@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import (__version__, backup, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
+from . import (__version__, automation, backup, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
                study_time, tailnet, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
@@ -36,6 +36,7 @@ def _startup():
     workspace.ensure_root(store)
     site.rebuild(store)
     jobs.start_workers()
+    automation.on_startup()
     importer.watcher.start()
     site.lesson_watcher.start()
     threading.Thread(target=engine.refresh_status, daemon=True).start()
@@ -626,7 +627,8 @@ def save_settings(item: dict = Body(...)):
         st = d["settings"]
         for k in ("study_language", "terminology", "class_language", "auto_transcribe", "receive_folder",
                   "receive_minutes", "keep_originals", "match_tolerance_min", "polish_holidays",
-                  "backup_recordings", "tailnet_site", "tailnet_panel", "site_repo"):
+                  "backup_recordings", "tailnet_site", "tailnet_panel", "site_repo", "auto_lessons", "notifications",
+                  "keep_in_tray"):
             if k in item:
                 st[k] = item[k]
         if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
@@ -898,6 +900,17 @@ def set_winstart(item: dict = Body(...)):
     except OSError as e:
         raise HTTPException(500, f"Nie udało się zapisać skrótu w Autostarcie: {e}") from None
     return _winstart_state()
+
+
+@app.post("/api/class/{sid}/{kind}/complete")
+def class_complete(sid: str, kind: str, item: dict = Body(...)):
+    """„Komplet”: wszystko z tych zajęć jest w StudyFlow → lekcja robi się sama (gdy włączone auto-lekcje)."""
+    try:
+        if item.get("undo"):
+            return {"ok": automation.unmark(sid, kind, item.get("date", ""))}
+        return {"ok": True, "mark": automation.mark_complete(sid, kind, item.get("date", ""))}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
 
 
 @app.post("/api/claude/lesson")
@@ -1243,11 +1256,15 @@ def study_time_summary(days: int = 14):
 
 
 @app.post("/api/window/focus")
-def window_focus():
-    """Druga próba uruchomienia aplikacji pokazuje istniejące okno."""
+def window_focus(item: dict = Body(default={})):
+    """Druga próba uruchomienia aplikacji (albo klik w powiadomienie) pokazuje istniejące okno."""
     fn = window_hooks.get("focus")
     if fn:
-        fn()
+        view = str((item or {}).get("view") or "")
+        if view:
+            fn(view)
+        else:
+            fn()
     return {"ok": bool(fn)}
 
 

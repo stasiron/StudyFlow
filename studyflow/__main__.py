@@ -114,9 +114,10 @@ def _wait_ready(port: int, timeout: float = 120, thread: threading.Thread | None
     return False
 
 
-def _focus(port: int) -> bool:
+def _focus(port: int, view: str = "") -> bool:
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/window/focus", method="POST", data=b"{}",
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/window/focus", method="POST",
+                                     data=json.dumps({"view": view}).encode(),
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=3) as r:
             return bool(json.loads(r.read() or b"{}").get("ok"))
@@ -216,11 +217,13 @@ def _set_window_icon(window) -> None:
         log.info("Nie ustawiono ikony okna: %s", e)
 
 
-def run_project_window(project: dict, port: int | None = None) -> None:
+def run_project_window(project: dict, port: int | None = None, view: str = "") -> None:
     import webview  # noqa: PLC0415
 
     from . import app as app_module  # noqa: PLC0415
-    from . import jobs  # noqa: PLC0415
+    from . import jobs, notify  # noqa: PLC0415
+    from .store import get_store  # noqa: PLC0415
+    from .tray import Tray  # noqa: PLC0415
 
     port = port or _free_port()
     server, thread = _start_server(port)
@@ -233,15 +236,18 @@ def run_project_window(project: dict, port: int | None = None) -> None:
     _run_file(project["id"]).write_text(json.dumps({"port": port, "pid": os.getpid()}), encoding="utf-8")
 
     window = webview.create_window(
-        f"{project['name']} — StudyFlow", f"http://127.0.0.1:{port}/", width=1320, height=860, min_size=(980, 640),
-        background_color="#F6F5F1", text_select=True)
+        f"{project['name']} — StudyFlow", f"http://127.0.0.1:{port}/" + (f"#{view}" if view else ""), width=1320,
+        height=860, min_size=(980, 640), background_color="#F6F5F1", text_select=True)
+    state = {"quitting": False, "hidden_note": False, "hwnd": 0}
 
-    def focus():
+    def focus(view: str = ""):
         try:
             window.restore()
             window.show()
             window.on_top = True
             window.on_top = False
+            if view:  # np. klik w powiadomienie „Lekcja gotowa” → od razu ta lekcja
+                window.evaluate_js(f"location.hash = {json.dumps('#' + view)}")
         except Exception:  # noqa: BLE001
             pass
     app_module.window_hooks["focus"] = focus
@@ -269,24 +275,85 @@ def run_project_window(project: dict, port: int | None = None) -> None:
         site_win["w"] = w
     app_module.window_hooks["open_site"] = open_site
 
-    def on_closing():
+    def confirm_quit() -> bool:
         running = [j for j in jobs.list_jobs() if j["status"] in ("queued", "running")]
         if running:
             names = "\n".join("• " + j["title"] for j in running[:5])
-            if not _message_box(f"Trwa praca:\n{names}\n\nZamknięcie okna ją przerwie (dokończysz ją później).\n"
+            if not _message_box(f"Trwa praca:\n{names}\n\nZamknięcie StudyFlow ją przerwie (dokończysz ją później).\n"
                                 "Zamknąć mimo to?", ask=True):
                 return False
             for j in running:
                 jobs.cancel(j["id"])
+        return True
+
+    tray = Tray(window, f"StudyFlow — {project['name']}", [
+        ("Otwórz StudyFlow", focus),
+        ("Strona nauki", lambda: open_site("index.html")),
+        ("-", None),
+        ("Zakończ StudyFlow", lambda: quit_app()),
+    ], on_click=focus)
+
+    def quit_app():
+        if not confirm_quit():
+            return
+        state["quitting"] = True
+        tray.stop()
+        for w in list(webview.windows):
+            try:
+                w.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def on_closing():
+        if state["quitting"]:
+            return None
+        if get_store().settings.get("keep_in_tray", True) and tray.icon is not None:
+            # okno do zasobnika — transkrypcje i auto-lekcje działają dalej
+            threading.Thread(target=window.hide, daemon=True).start()
+            if not state["hidden_note"]:
+                state["hidden_note"] = True
+                tray.balloon("StudyFlow działa w tle",
+                             "Ikona jest przy zegarze. Pełne zamknięcie: prawy przycisk na ikonie → Zakończ.")
+            return False
+        if not confirm_quit():
+            return False
+        state["quitting"] = True
+        tray.stop()
         return None
 
-    window.events.shown += lambda: _set_window_icon(window)
+    def on_shown():
+        _set_window_icon(window)
+        try:
+            state["hwnd"] = int(window.native.Handle.ToInt64())
+        except Exception:  # noqa: BLE001
+            pass
+        if sys.platform == "win32" and tray.icon is None and tray.start():
+            notify.fallback = tray.balloon
+
+    def notify_finished(job):
+        """Transkrypcja albo lekcja (nie auto — o tych mówi automation.py) skończyła się, a okno jest schowane
+        albo pracujesz w innej aplikacji → powiadomienie Windows."""
+        if job.status != "done" or job.kind not in ("transcribe", "lesson") or job.meta.get("auto"):
+            return
+        if not get_store().settings.get("notifications", True) or winapp.is_foreground(state["hwnd"]):
+            return
+        what = job.title.split(": ", 1)[-1]
+        if job.kind == "transcribe":
+            notify.send("Transkrypcja gotowa ✓", what, notify.open_url(project["id"], "nagrania"), "Otwórz")
+        else:
+            m = job.meta
+            notify.send("Lekcja gotowa ✓", what, notify.open_url(project["id"], f"przedmiot/{m.get('subject')}/{m.get('kind')}"),
+                        "Otwórz")
+    jobs.on_finish(notify_finished)
+
+    window.events.shown += on_shown
     window.events.closing += on_closing
     storage = LOCAL_DIR / "webview" / project["id"]
     storage.mkdir(parents=True, exist_ok=True)
     try:
         webview.start(private_mode=False, storage_path=str(storage))
     finally:
+        tray.stop()
         _run_file(project["id"]).unlink(missing_ok=True)
         server.should_exit = True
         thread.join(timeout=8)
@@ -527,7 +594,11 @@ def main():
     ap.add_argument("--install", action="store_true", help="skróty (menu Start, pulpit) i wpis w Aplikacjach")
     ap.add_argument("--no-desktop", action="store_true", help="przy --install: bez skrótu na pulpicie")
     ap.add_argument("--uninstall", action="store_true", help="usuń skróty i wpis w Aplikacjach (dane zostają)")
+    ap.add_argument("--url", help="studyflow://open?project=…&view=… (klik w powiadomienie Windows)")
     args = ap.parse_args()
+    view = ""
+    if args.url:
+        args.project, view = parse_url(args.url)
 
     _setup_logging()
     _set_app_id()
@@ -577,14 +648,28 @@ def main():
         run_launcher()
         return
     port = running_port(project["id"])
-    if port and _focus(port):
+    if port and _focus(port, view):
         return  # ten projekt jest już otwarty — pokazaliśmy jego okno
     if not _lock_project(project["id"]) and _wait_for_other_instance(project["id"]):
         return  # ten projekt właśnie otwiera inny proces (np. podwójne kliknięcie skrótu)
     set_active_project(project["id"])
     project["last_opened"] = datetime.now().isoformat(timespec="seconds")
     save_config(cfg)
-    run_project_window(project, args.port)
+    run_project_window(project, args.port, view)
+
+
+def parse_url(url: str) -> tuple[str | None, str]:
+    """studyflow://open?project=<id>&view=<widok panelu> → (id projektu, widok). Widok tylko z dozwolonych."""
+    from urllib.parse import parse_qs, urlsplit  # noqa: PLC0415
+    try:
+        q = parse_qs(urlsplit(url).query)
+    except ValueError:
+        return None, ""
+    pid = (q.get("project") or [""])[0].strip() or None
+    view = (q.get("view") or [""])[0].strip().lstrip("#")
+    if not view.split("/", 1)[0] in ("dzis", "przedmiot", "przedmioty", "nagrania", "plan", "ustawienia", "czytaj", "rozmowa"):
+        view = ""
+    return pid, view[:500]
 
 
 if __name__ == "__main__":
