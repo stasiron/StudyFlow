@@ -25,6 +25,12 @@
 #ifndef UvSha256
   #define UvSha256 "297b3881fe1adfb922becc2c1613202abb41dc83ea5ff43d472aa087ca1f8683"
 #endif
+; numer w zasobach pliku musi być liczbowy: „0.8.0-rc1” → 0.8.0
+#if Pos("-", AppVersion) > 0
+  #define NumVersion Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
+#else
+  #define NumVersion AppVersion
+#endif
 #define AppGuid "3C968B27-3420-4C1A-A4EA-2A24AC53A113"
 #define Repo "stasiron/StudyFlow"
 #define Publisher "Stanislaw Zelasko"
@@ -40,7 +46,8 @@ AppPublisherURL=https://github.com/{#Repo}
 AppSupportURL=https://github.com/{#Repo}/issues
 AppUpdatesURL=https://github.com/{#Repo}/releases
 AppComments=Nauka z nagrań zajęć: transkrypcja, lekcje z Claude, strona nauki
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumVersion}
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoDescription=Instalator StudyFlow
 DefaultDirName={autopf}\StudyFlow
 DisableProgramGroupPage=yes
@@ -64,6 +71,10 @@ ShowLanguageDialog=auto
 CloseApplications=no
 RestartApplications=no
 SetupLogging=yes
+; RedirectionGuard (domyślnie włączony w Inno 6.7) blokuje uv przy zakładaniu dowiązania do wersji Pythona
+; (os error 448). Instalator działa bez uprawnień administratora i pisze tylko do folderów użytkownika,
+; więc ta ochrona (przed podstawionymi dowiązaniami w miejscach wspólnych) niczego tu nie zabezpiecza.
+RedirectionGuard=no
 OutputDir=..\dist
 OutputBaseFilename=StudyFlow-Setup
 Compression=lzma2/max
@@ -179,7 +190,8 @@ Root: HKCU; Subkey: "Software\Classes\studyflow\shell\open\command"; ValueType: 
 Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: "-m studyflow"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,StudyFlow}"; Flags: nowait postinstall skipifsilent; Check: CanLaunch
 Filename: "https://github.com/{#Repo}/releases/tag/v{#AppVersion}"; Description: "{cm:ShowWhatsNew}"; Flags: shellexec nowait postinstall skipifsilent unchecked
 ; aktualizacja z aplikacji (/SILENT): po instalacji StudyFlow wraca sam i mówi, co nowego
-Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: "-m studyflow --updated"; WorkingDir: "{app}"; Flags: nowait; Check: SilentRelaunch
+; (postinstall: dopiero po instalacji Pythona i bibliotek w ssPostInstall; skipifnotsilent: tylko w trybie cichym)
+Filename: "{app}\.venv\Scripts\pythonw.exe"; Parameters: "-m studyflow --updated"; WorkingDir: "{app}"; Flags: nowait postinstall skipifnotsilent; Check: SilentRelaunch
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.venv"
@@ -327,17 +339,8 @@ begin
     Silent := UninstallSilent()
   else
     Silent := WizardSilent();
-  if Silent then
-  begin
-    // aktualizacja z aplikacji: StudyFlow zamyka się sam — dajmy mu chwilę
-    for I := 1 to 60 do
-    begin
-      if AppPids() = '' then
-        Exit;
-      Sleep(500);
-    end;
-  end
-  else if Ask then
+  // tryb cichy (aktualizacja z aplikacji): użytkownik już się zgodził w aplikacji — zamykamy bez pytania
+  if Ask and not Silent then
   begin
     if SuppressibleMsgBox(CustomMessage('AppRunning'), mbConfirmation, MB_YESNO, IDYES) <> IDYES then
     begin
@@ -525,6 +528,7 @@ end;
 // ------------------------------------------------------------------ instalacja Pythona i bibliotek
 procedure SyncLog(const S: String; const Error, FirstLine: Boolean);
 begin
+  Log('uv: ' + S);  // pełny przebieg w dzienniku instalatora (przy błędzie to jedyny ślad)
   if Trim(S) <> '' then
     WizardForm.FilenameLabel.Caption := Trim(S);
 end;
@@ -541,7 +545,8 @@ begin
   SetEnvironmentVariable('UV_PYTHON_INSTALL_DIR', ExpandConstant('{localappdata}\StudyFlow\python'));
   SetEnvironmentVariable('UV_CACHE_DIR', ExpandConstant('{localappdata}\StudyFlow\uv-cache'));
   SetEnvironmentVariable('UV_NO_PROGRESS', '1');
-  Ok := ExecAndLogOutput(UvExe, 'sync --frozen --no-dev --python-preference only-managed', ExpandConstant('{app}'),
+  Log('Uruchamiam: ' + UvExe + ' sync (w ' + ExpandConstant('{app}') + ')');
+  Ok :=ExecAndLogOutput(UvExe, 'sync --frozen --no-dev --python-preference only-managed', ExpandConstant('{app}'),
     SW_HIDE, ewWaitUntilTerminated, Code, @SyncLog);
   WizardForm.ProgressGauge.Style := npbstNormal;
   if not Ok or (Code <> 0) then

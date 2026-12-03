@@ -490,9 +490,22 @@ def uninstall() -> list[str]:
             lnk.unlink(missing_ok=True)
             removed.append(str(lnk))
     set_jump_list([])
-    unregister_uninstall()
-    unregister_protocol()
+    # wpis w Aplikacjach i studyflow:// usuwamy tylko, gdy są tej kopii — druga kopia (np. deweloperska obok
+    # instalowanej) zostaje zarejestrowana
+    info = read_uninstall()
+    if info is not None and _same_dir(info.get("InstallLocation", ""), APP_DIR):
+        unregister_uninstall()
+    cmd = read_protocol() or ""
+    if str(gui_python()).lower() in cmd.lower():
+        unregister_protocol()
     return removed
+
+
+def _same_dir(a: str, b: Path) -> bool:
+    try:
+        return bool(a) and Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return False
 
 
 # ---------------------------------------------------------------- lista skoków (prawy klik na pasku zadań)
