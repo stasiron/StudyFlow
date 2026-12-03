@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
-               study_time, tailnet, winapp, workspace)
+               study_time, tailnet, updates, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
                     TERMINOLOGY, default_forms, get_store, new_id, next_semester_code, normalize_semester_code,
@@ -42,6 +42,7 @@ def _startup():
     site.lesson_watcher.start()
     threading.Thread(target=engine.refresh_status, daemon=True).start()
     threading.Thread(target=_autostart, args=(store,), name="autostart", daemon=True).start()
+    updates.background()
 
 
 def _autostart(store):
@@ -173,6 +174,7 @@ def state() -> dict[str, Any]:
         "winstart": _winstart_state(),
         "site_repo": publish.saved_remote(store),
         "session_name": claude_tools.session_name(),
+        "update": updates.status(),
     }
 
 
@@ -882,6 +884,43 @@ def tailnet_toggle(item: dict = Body(...)):
     else:
         share.stop()
     return share.state()
+
+
+# ------------------------------------------------------------------ aktualizacje i licencje (Ustawienia → O programie)
+
+@app.get("/api/update")
+def update_status():
+    return updates.status()
+
+
+@app.post("/api/update")
+def update_action(item: dict = Body(default={})):
+    """{"action": "check"} — zapytaj GitHuba teraz; {"action": "install"} — pobierz i uruchom instalator;
+    {"auto": true/false} — codzienne sprawdzanie."""
+    if "auto" in item:
+        updates.set_auto(bool(item["auto"]))
+    action = item.get("action")
+    if action == "check":
+        return updates.check(force=True)
+    if action == "install":
+        try:
+            return updates.install()
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+    return updates.status()
+
+
+LICENSE_FILES = {"license": ("LICENSE", "LICENSE.txt"), "notices": ("THIRD_PARTY_NOTICES.md",)}
+
+
+@app.get("/api/licenses/{which}")
+def license_text(which: str):
+    """Licencja StudyFlow i informacje o cudzych częściach — z folderu aplikacji (działa bez internetu)."""
+    for name in LICENSE_FILES.get(which, ()):
+        f = winapp.APP_DIR / name
+        if f.is_file():
+            return {"name": name, "text": f.read_text(encoding="utf-8", errors="replace")}
+    raise HTTPException(404, "Brak pliku")
 
 
 # ------------------------------------------------------------------ uruchamianie po zalogowaniu do Windows

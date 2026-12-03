@@ -6,6 +6,7 @@ let ENGINE = null;       // status rozpoznawania mowy
 let CLAUDE = null;       // status Claude Code
 const classCache = {};   // dane zajęć (lekcje, daty) dla widoku przedmiotu
 let rendered = { key: null, sig: null };
+let anchorHold = 0;
 let weekOffset = 0;      // przewijanie tygodni w planie
 
 const WEEKDAYS = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
@@ -1041,7 +1042,7 @@ function semesterCard() {
 }
 
 // ================================================================= USTAWIENIA
-function viewSettings() {
+function viewSettings(r) {
   const page = h("div", { class: "page" }, head("Ustawienia"));
   const section = (ic, title, desc, ...content) => h("div", { class: "set" },
     h("div", {}, h("h3", { class: "row", style: "gap:8px" }, icon(ic), title), h("p", {}, desc)), h("div", {}, content));
@@ -1084,8 +1085,62 @@ function viewSettings() {
   page.append(section("folder", "Projekt", "Ten projekt to niezależny folder z całą nauką (wszystkie semestry). Inne projekty (np. drugi kierunek) otwierasz w osobnych oknach.", h("div", { class: "card" }, df)));
   page.append(section("clock", "Historia zadań", "Co StudyFlow robił i ile to trwało: pobieranie, transkrypcje, lekcje Claude.", historyCard()));
   page.append(section("refresh", "Kopie zapasowe", "Robią się same: raz dziennie i zawsze przed aktualizacją StudyFlow. Leżą poza folderem aplikacji, więc aktualizacja ich nie usunie.", backupsCard()));
+  const about = section("info", "O programie", "Wersja, aktualizacje i licencje.", aboutCard());
+  about.dataset.anchor = "o-programie"; // #ustawienia/o-programie (np. klik w powiadomienie o aktualizacji)
+  page.append(about);
   page.append(h("p", { class: "small faint", style: "text-align:center;margin-top:30px" }, `StudyFlow ${S.version} · działa lokalnie na tym komputerze`));
   return page;
+}
+// Ustawienia → O programie: wersja, aktualizacja z GitHuba (updates.py), licencje
+function agoText(ts) {
+  if (!ts) return "jeszcze nie sprawdzano";
+  const min = Math.round((Date.now() / 1000 - ts) / 60);
+  return min < 1 ? "przed chwilą" : min < 60 ? `${min} min temu` : min < 48 * 60 ? `${Math.round(min / 60)} godz. temu` : `${Math.round(min / 1440)} dni temu`;
+}
+async function licenseDialog(which) {
+  let r;
+  try { r = await api("/api/licenses/" + which); } catch { return; }
+  const body = h("div", { class: "md" });
+  body.innerHTML = r.name.endsWith(".md") ? md(r.text) : `<pre>${escHtml(r.text)}</pre>`;
+  modal(h("h2", {}, which === "license" ? "Licencja StudyFlow (MIT)" : "Licencje innych części"), body, acts(btn("Zamknij", closeModal, "primary")));
+}
+async function startUpdate(u) {
+  if (!(await ask(`Zaktualizować do ${u.latest}?`,
+    "StudyFlow pobierze instalator z GitHuba, sprawdzi jego sumę kontrolną i zainstaluje nową wersję. Na chwilę się zamknie i sam uruchomi ponownie. Trwające transkrypcje i lekcje zostaną przerwane — projekty, nagrania i ustawienia zostają.",
+    "Zaktualizuj"))) return;
+  try { await api("/api/update", "POST", { action: "install" }); } catch { /* api() pokazał powód */ }
+  refresh();
+}
+function aboutCard() {
+  const u = S.update || {};
+  const inst = u.install || {};
+  let row;
+  if (inst.phase === "download") row = statusRow(true, `Pobieram StudyFlow ${u.latest}… ${Math.round((inst.progress || 0) * 100)}%`, "Z oficjalnego wydania na GitHubie.", "loader");
+  else if (inst.phase === "starting") row = statusRow(true, "Uruchamiam instalator…", "StudyFlow zaraz się zamknie i uruchomi w nowej wersji.", "loader");
+  else if (inst.phase === "error") row = statusRow(false, "Aktualizacja się nie udała", inst.error);
+  else if (u.available) row = statusRow(false, `Jest nowa wersja: ${u.latest}`, `Masz ${u.current}.` + (u.setup ? "" : " Ta kopia nie pochodzi z instalatora — zaktualizuj ją ręcznie (strona wydania)."), "download");
+  else row = statusRow(true, `StudyFlow ${u.current || S.version}`, u.error || (u.checked_at ? `Masz najnowszą wersję · sprawdzono ${agoText(u.checked_at)}` : "Jeszcze nie sprawdzano aktualizacji"));
+  const busy = ["download", "starting"].includes(inst.phase);
+  const notes = u.notes ? h("div", { class: "md" }) : null;
+  if (notes) notes.innerHTML = md(u.notes);
+  const f = h("form", { class: "form", "data-autosave": "", onsubmit: (e) => e.preventDefault() },
+    h("div", { class: "wide" }, toggle("check_updates", u.auto !== false, "Sprawdzaj aktualizacje raz dziennie",
+      "Pyta tylko GitHuba o numer najnowszej wersji — bez żadnych danych o Tobie. Niczego nie instaluje bez Twojego kliknięcia.")));
+  f.check_updates.addEventListener("change", async () => { await api("/api/update", "POST", { auto: f.check_updates.checked }); toast("Zapisano"); refresh(); });
+  return h("div", { class: "card stack" }, row,
+    h("div", { class: "row" },
+      u.can_install && !busy ? btn(`Zaktualizuj do ${u.latest}`, () => startUpdate(u), "primary sm", "download") : null,
+      u.available && !u.setup ? h("a", { class: "btn primary sm", href: u.url, target: "_blank", rel: "noopener" }, icon("external"), "Strona wydania") : null,
+      busy ? null : btn("Sprawdź teraz", async (e) => { e.target.disabled = true;
+        const r = await api("/api/update", "POST", { action: "check" }).catch(() => null);
+        toast(!r ? "Nie udało się sprawdzić" : r.error || (r.available ? `Jest nowa wersja ${r.latest}` : "Masz najnowszą wersję"), 5000); refresh(); }, "ghost sm", "refresh")),
+    notes ? h("details", { class: "adv", open: u.available || null }, h("summary", {}, u.available ? `Co nowego w ${u.latest}` : `Co nowego w ${u.current}`), notes) : null,
+    f,
+    h("div", { class: "row small" },
+      h("a", { href: "#", onclick: (e) => { e.preventDefault(); licenseDialog("license"); } }, "Licencja (MIT)"), " · ",
+      h("a", { href: "#", onclick: (e) => { e.preventDefault(); licenseDialog("notices"); } }, "Licencje innych części"), " · ",
+      ext("https://github.com/stasiron/StudyFlow", "Kod na GitHubie")),
+    h("p", { class: "small faint", style: "margin:0" }, "StudyFlow nie jest produktem Anthropic ani nie jest z nim powiązany. „Claude” i „Claude Code” to znaki towarowe Anthropic."));
 }
 function automationCard() {
   const st = S.data.settings;
@@ -1643,7 +1698,7 @@ function parseRoute() {
   return { view: VIEWS[view] ? view : "dzis", args: rest.map((x) => { try { return decodeURIComponent(x); } catch { return x; } }), raw };
 }
 function stateSig() {
-  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.tailnet_panel, S.winstart, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status),
+  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.tailnet_panel, S.winstart, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status), S.update,
     ENGINE && [ENGINE.installed, ENGINE.models, ENGINE.diarization_ready, ENGINE.error], CLAUDE && CLAUDE.installed]);
 }
 function render(force) {
@@ -1655,6 +1710,8 @@ function render(force) {
   const un = S.data.recordings.filter((x) => x.status === "unassigned").length;
   const badge = document.getElementById("count-unassigned");
   badge.hidden = !un; badge.textContent = un;
+  const upd = document.getElementById("update-badge");
+  upd.hidden = !(S.update && S.update.available); upd.textContent = S.update && S.update.latest ? "↑ " + S.update.latest : "";
   renderActivity();
   renderTailnet();
   if (S.project) {
@@ -1679,6 +1736,10 @@ function render(force) {
   const scroll = main.scrollTop;
   main.replaceChildren(VIEWS[r.view](r));
   main.scrollTop = same ? scroll : 0;
+  // #widok/kotwica: przewiń do sekcji; przez chwilę także po kolejnych odświeżeniach (karty doczytują się w tle)
+  const anchor = r.args[0] && [...main.querySelectorAll("[data-anchor]")].find((el) => el.dataset.anchor === r.args[0]);
+  if (anchor && !same) anchorHold = Date.now() + 3000;
+  if (anchor && anchorHold > Date.now()) anchor.scrollIntoView({ block: "start" });
   rendered = { key: r.raw, sig };
 }
 let engineJobs = 0;
@@ -1697,6 +1758,7 @@ async function refreshStatus() {
 
 // ikony w statycznym HTML
 document.querySelectorAll("i[data-icon]").forEach((el) => el.replaceWith(icon(el.dataset.icon)));
+document.getElementById("main").addEventListener("wheel", () => { anchorHold = 0; }, { passive: true });
 document.getElementById("nav-phone").addEventListener("click", (e) => { e.preventDefault(); phoneDialog(); });
 document.getElementById("modal-x").addEventListener("click", closeModal);
 document.getElementById("proj-switch").addEventListener("click", () => api("/api/launcher", "POST").then(() => toast("Otwieram listę projektów — wybrany projekt otworzy się w osobnym oknie.", 6000)));

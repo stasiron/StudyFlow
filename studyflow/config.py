@@ -79,6 +79,7 @@ class AppConfig:
     # niezależne projekty nauki: {id, name, path, color, last_opened}
     projects: list = field(default_factory=list)
     backup_dir: str = ""  # puste = %APPDATA%/StudyFlow/kopie
+    check_updates: bool = True  # raz dziennie pytaj GitHuba o nową wersję (updates.py)
 
     @property
     def data_path(self) -> Path:

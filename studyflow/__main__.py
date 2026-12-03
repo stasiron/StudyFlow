@@ -409,7 +409,7 @@ def run_project_window(project: dict, port: int | None = None, view: str = "", h
         if updated and not state.get("updated_note"):
             state["updated_note"] = True
             notify.send(f"StudyFlow zaktualizowany do {__version__} ✓", "Zobacz, co nowego.",
-                        notify.open_url(project["id"], "ustawienia"), "Co nowego")
+                        notify.open_url(project["id"], "ustawienia/o-programie"), "Co nowego")
 
     def setup_options():
         """Opcje z instalatora (raz): autostart dla tego projektu i instalacja rozpoznawania mowy."""
