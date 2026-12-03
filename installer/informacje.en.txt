@@ -1,0 +1,20 @@
+﻿Before you install StudyFlow
+
+StudyFlow turns class recordings into text, and text into lessons, quizzes and cheat sheets. It runs on your computer and needs no StudyFlow account. Here is honestly what connects to the internet, and when.
+
+WHAT STAYS ON YOUR COMPUTER
+• Recordings, transcripts, materials, lessons and settings — in your own folders.
+• Speech recognition (Whisper) runs locally. Recordings are never uploaded.
+• StudyFlow collects no statistics or usage data (no telemetry).
+
+WHAT GOES ONLINE
+• Lessons and chats with Claude: when you click "Make lessons" or chat with Claude, the transcripts and materials of that class are sent to Claude (Anthropic) — from your own Claude account and under Anthropic's terms, just like regular work with Claude Code.
+• Installation downloads: uv (astral.sh, via GitHub), Python and libraries (PyPI).
+• Speech recognition, if you enable it, downloads its engine (PyPI, pytorch.org) and speech models (Hugging Face) — several GB.
+• Once a day StudyFlow checks GitHub for a new version (can be turned off in Settings).
+
+CLAUDE
+StudyFlow does not include Claude or Claude Code. For lessons and chats you need Claude Code installed from the official source (claude.com/claude-code) and a paid Claude subscription. "Claude" and "Claude Code" are trademarks of Anthropic — StudyFlow is not affiliated with Anthropic.
+
+UNINSTALLING
+Windows Settings → Apps → StudyFlow → Uninstall. Your projects (recordings and lessons) always stay on disk.
