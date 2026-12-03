@@ -9,6 +9,21 @@ forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Z Claude r
 **Pomoc w aplikacji:** przy sekcjach w Ustawieniach jest przycisk **?** — otwiera poradnik krok po kroku
 ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włączenie Claude).
 
+## Co nowego w 0.7.0
+
+- **Prawdziwy instalator Windows** — jeden plik **`StudyFlow-Setup.exe`** i kreator jak w dużych aplikacjach:
+  licencja, informacja o tym, co idzie do internetu, wybór folderu i skrótów. Do wyboru: *uruchamianie razem
+  z Windows* i *rozpoznawanie mowy* (kreator sam wykrywa kartę NVIDIA i proponuje wersję szybką albo na procesor).
+  Kreator sprawdza też, czy masz Claude Code, a jeśli nie — prowadzi do oficjalnej instrukcji instalacji.
+  Pythona i biblioteki pobiera sam, z kontrolą sum, bez uprawnień administratora.
+- **Aktualizacje jednym kliknięciem:** raz dziennie StudyFlow sprawdza na GitHubie, czy jest nowa wersja. Gdy jest —
+  plakietka przy *Ustawieniach* i powiadomienie; w *Ustawienia → O programie* widać listę zmian i przycisk
+  **Zaktualizuj**. Instalator jest pobierany z wydania, sprawdzany sumą SHA-256 i uruchamiany po cichu; StudyFlow
+  sam się potem włącza ponownie.
+- **Odinstalowanie** z *Ustawienia → Aplikacje* pyta, czy usunąć też silnik mowy z modelami i ustawienia
+  (z rozmiarami). Twoje projekty zostają zawsze.
+- **Licencja MIT** i lista licencji użytych części (*Ustawienia → O programie*, plik `THIRD_PARTY_NOTICES.md`).
+
 ## Co nowego w 0.6.0
 
 - **Rozmowa z Claude w aplikacji** — dymki jak w komunikatorze zamiast okna terminala. Claude zna nagrania
@@ -38,15 +53,18 @@ ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włącz
 
 ## Instalacja (Windows)
 
-1. Pobierz **`StudyFlow-Instalator.cmd`** z [najnowszego wydania](https://github.com/stasiron/StudyFlow/releases/latest)
-   i uruchom go dwuklikiem. Jeśli Windows pokaże „System Windows ochronił ten komputer”, kliknij
-   *Więcej informacji → Uruchom mimo to* (instalator nie jest podpisany cyfrowo). Albo wklej w PowerShell:
+1. Pobierz **`StudyFlow-Setup.exe`** z [najnowszego wydania](https://github.com/stasiron/StudyFlow/releases/latest)
+   i uruchom go. Albo wklej w PowerShell (pobierze ten sam instalator, sprawdzi jego sumę SHA-256 i go otworzy):
    ```powershell
    irm https://raw.githubusercontent.com/stasiron/StudyFlow/main/instaluj.ps1 | iex
    ```
-2. Instalator pobierze aplikację do `%LOCALAPPDATA%\Programs\StudyFlow`, zainstaluje `uv` i Pythona
-   (bez uprawnień administratora) i uruchomi StudyFlow. Aplikacja pojawi się w **menu Start**, na pulpicie i w
-   **Ustawienia → Aplikacje** (stamtąd ją odinstalujesz — usuwa skróty, wpis i folder programu; Twoje dane zostają).
+   **„System Windows ochronił ten komputer”** (SmartScreen): instalator nie jest podpisany cyfrowo (certyfikat
+   kosztuje), więc Windows go nie zna. Kliknij *Więcej informacji → Uruchom mimo to*. Jeśli wolisz sprawdzić plik:
+   jego suma SHA-256 jest w opisie wydania i w `SHA256SUMS.txt` (`Get-FileHash StudyFlow-Setup.exe`).
+2. Kreator przeprowadzi Cię przez licencję, folder (domyślnie `%LOCALAPPDATA%\Programs\StudyFlow`, bez uprawnień
+   administratora), skróty i opcje: *start z Windows*, *rozpoznawanie mowy*. Potem pobierze `uv` (oficjalne
+   wydanie, sprawdzana suma), a przez nie Pythona i biblioteki (sumy z `uv.lock`) — to kilka minut. Aplikacja
+   pojawi się w **menu Start**, opcjonalnie na pulpicie i w **Ustawienia → Aplikacje**.
 
    *Bez instalatora:* pobierz ZIP z GitHuba (albo `git clone`), rozpakuj i kliknij dwukrotnie **`Zainstaluj.bat`** —
    aplikacja działa wtedy z tego folderu.
@@ -190,9 +208,26 @@ aplikacji i poza folderem projektu**, więc aktualizacja ani reinstalacja StudyF
 W kopii są plan, transkrypcje, lekcje i ustawienia; nagrania audio tylko po włączeniu tej opcji (dużo miejsca).
 Przywracanie: Ustawienia → Kopie zapasowe → *Przywróć* (najpierw zawsze robi kopię obecnego stanu).
 
-**Aktualizacja**: uruchom ponownie `StudyFlow-Instalator.cmd` (albo polecenie `irm … | iex`) — pobierze najnowsze
-wydanie i podmieni pliki programu. Przy instalacji z ZIP-a/`git clone`: podmień folder (albo `git pull`) i uruchom Zainstaluj.bat.
-Twoje dane są w folderach projektów, a ustawienia w %APPDATA%\StudyFlow — aktualizacja ich nie dotyka.
+**Aktualizacja**: StudyFlow raz dziennie pyta GitHuba o najnowszą wersję (tylko numer wersji, bez żadnych danych
+o Tobie; wyłączysz to w *Ustawienia → O programie*). Gdy jest nowa — plakietka przy *Ustawieniach* i powiadomienie.
+*Ustawienia → O programie → Zaktualizuj* pobiera instalator z wydania, sprawdza sumę SHA-256, instaluje po cichu
+i uruchamia StudyFlow ponownie. Możesz też po prostu uruchomić nowszy `StudyFlow-Setup.exe` — rozpozna istniejącą
+instalację. Przy instalacji z ZIP-a/`git clone` aplikacja tylko informuje o nowej wersji: podmień folder
+(albo `git pull`) i uruchom Zainstaluj.bat. Twoje dane są w folderach projektów, a ustawienia w %APPDATA%\StudyFlow —
+aktualizacja ich nie dotyka.
+
+**Odinstalowanie**: *Ustawienia → Aplikacje → StudyFlow → Odinstaluj*. Usuwa program, skróty, autostart i wpis;
+zapyta, czy usunąć też **rozpoznawanie mowy** (silnik i modele, kilka GB) oraz **ustawienia, listę projektów
+i kopie zapasowe**. Foldery projektów (nagrania, transkrypcje, lekcje) zostają zawsze.
+
+## Licencje
+
+Kod StudyFlow jest na licencji **MIT** ([LICENSE](LICENSE)). Części innych autorów i ich licencje:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — m.in. instrukcje lekcji oparte na skillu *teach* Matta Pococka
+(MIT), biblioteki Pythona, WhisperX i modele mowy (pobierane na Twoje życzenie, na zasadach ich autorów).
+**Claude Code nie jest częścią StudyFlow** — instalujesz go z oficjalnego źródła i korzystasz z niego na zasadach
+Anthropic, własnym kontem. StudyFlow nie jest produktem Anthropic ani nie jest z nim powiązany; „Claude” i
+„Claude Code” to znaki towarowe Anthropic.
 
 ## Język
 
@@ -205,6 +240,7 @@ Przykład: studia po angielsku, nauka po polsku z polskimi terminami — albo ws
 | co | gdzie |
 |---|---|
 | Program (z instalatora) | `%LOCALAPPDATA%\Programs\StudyFlow` |
+| Python i pamięć podręczna uv (kopia z instalatora) | `%LOCALAPPDATA%\StudyFlow\python`, `uv-cache` |
 | Twoje dane (plan, nagrania, transkrypcje, lekcje) | folder projektu, domyślnie `Dokumenty\Nauka` |
 | Kopie zapasowe | `%APPDATA%\StudyFlow\kopie` |
 | Silnik transkrypcji i modele | `%LOCALAPPDATA%\StudyFlow` |
@@ -250,6 +286,11 @@ uv run python -m studyflow --no-browser
 - `importer.py` — import i obserwowanie folderów, `jobs.py` — kolejka zadań
 - `engine.py` + `engine_worker.py` — WhisperX w osobnym środowisku (`%LOCALAPPDATA%\StudyFlow\engine`)
 - `claude_tools.py` — `claude -p` (lekcje w tle), `claude --remote-control`, `claude remote-control`
-- `instaluj.ps1` + `StudyFlow-Instalator.cmd` — instalator z GitHuba (najnowsze wydanie → `%LOCALAPPDATA%\Programs\StudyFlow` → `install.ps1`);
-  wydanie: tag `vX.Y.Z` + GitHub Release z dołączonym `StudyFlow-Instalator.cmd`
+- `installer/StudyFlow.iss` — kreator instalacji (Inno Setup 6.7+): `ISCC installer\StudyFlow.iss` → `dist\StudyFlow-Setup.exe`;
+  grafiki kreatora: `scripts/make_wizard_images.py`. Opcje z kreatora → `installer.json` → `firstrun.py`
+- `updates.py` — sprawdzanie wydań i aktualizacja; `instaluj.ps1` — pobiera najnowszy `StudyFlow-Setup.exe`, sprawdza sumę i go uruchamia
+- **Wydanie:** podbij wersję w `pyproject.toml` i `studyflow/__init__.py` (+ `uv lock`), dopisz „Co nowego w X.Y.Z”
+  w README, potem `git tag vX.Y.Z && git push origin vX.Y.Z` — `.github/workflows/release.yml` zrobi testy,
+  instalator, `SHA256SUMS.txt` i GitHub Release. Podpis cyfrowy włącza się sam po dodaniu sekretów
+  `SIGN_PFX_BASE64` i `SIGN_PFX_PASSWORD`. `scripts/third_party.py` odświeża tabelę bibliotek w `THIRD_PARTY_NOTICES.md`
 - `site.py` + `templates/site/` — strona nauki; `docs/MODELE_WHISPER.md` — poradnik modeli mowy; `resources/skill/studyflow-teach/` — instrukcje lekcji dla zadania w tle (nie są instalowane jako skill: rozmowa z Claude w folderze nauki działa jak w każdym innym folderze, z Twoimi skillami)

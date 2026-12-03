@@ -1,0 +1,25 @@
+name: Testy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Środowisko (uv.lock)
+        run: uv sync --frozen
+      - name: Testy
+        run: uv run pytest -q
+      - name: Składnia skryptów panelu
+        run: |
+          node --check studyflow/static/panel.js
+          node --check studyflow/static/chat.js
+          node --check studyflow/static/plan.js

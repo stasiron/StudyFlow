@@ -5,3 +5,6 @@
 *.ps1 text eol=crlf
 *.png binary
 *.ico binary
+*.iss text eol=crlf
+installer/*.txt text eol=crlf
+*.bmp binary

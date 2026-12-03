@@ -1,0 +1,84 @@
+# Wydanie: git tag vX.Y.Z && git push origin vX.Y.Z
+# → testy → StudyFlow-Setup.exe (Inno Setup) → SHA256SUMS.txt → GitHub Release z opisem z README („Co nowego w X.Y.Z”).
+# Aplikacje u użytkowników znajdą to wydanie same (studyflow/updates.py, raz dziennie).
+name: Wydanie
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      # Podpis cyfrowy (opcjonalny): certyfikat PFX w base64 i hasło w sekretach repozytorium.
+      # Bez nich instalator jest niepodpisany i Windows pokaże „System Windows ochronił ten komputer”.
+      SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+      SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Testy
+        run: |
+          uv sync --frozen
+          uv run pytest -q
+
+      - name: Wersja i uv
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $init = (Select-String -Path studyflow/__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
+          if ($tag -ne $ver -or $init -ne $ver) { throw "Tag v$tag, pyproject.toml $ver i __init__.py $init muszą być równe" }
+          # uv dla instalatora: ta sama wersja co w uv.lock, suma z oficjalnego wydania astral-sh/uv
+          $lock = Get-Content uv.lock -Raw
+          $uv = [regex]::Match($lock, '(?m)^name = "uv"\r?\nversion = "([^"]+)"').Groups[1].Value
+          if (-not $uv) { throw "Brak uv w uv.lock" }
+          $sha = (Invoke-RestMethod "https://github.com/astral-sh/uv/releases/download/$uv/uv-x86_64-pc-windows-msvc.zip.sha256").Trim().Split(" ")[0]
+          if ($sha -notmatch '^[0-9a-f]{64}$') { throw "Zła suma uv: $sha" }
+          "VERSION=$ver" >> $env:GITHUB_ENV
+          "UV_VERSION=$uv" >> $env:GITHUB_ENV
+          "UV_SHA256=$sha" >> $env:GITHUB_ENV
+
+      - name: Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Kompilacja instalatora
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" "/DUvVersion=$env:UV_VERSION" "/DUvSha256=$env:UV_SHA256" installer\StudyFlow.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC: $LASTEXITCODE" }
+
+      - name: Podpis cyfrowy (gdy są sekrety)
+        if: env.SIGN_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "sign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          & $signtool.FullName sign /f $pfx /p $env:SIGN_PFX_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\StudyFlow-Setup.exe
+          if ($LASTEXITCODE -ne 0) { throw "signtool: $LASTEXITCODE" }
+          Remove-Item $pfx
+
+      - name: Sumy SHA-256 i opis wydania
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist\StudyFlow-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("dist\SHA256SUMS.txt", "$hash  StudyFlow-Setup.exe`n")
+          $readme = Get-Content README.md -Raw -Encoding utf8
+          $m = [regex]::Match($readme, "(?ms)^## Co nowego w $([regex]::Escape($env:VERSION))\s*\r?\n(.*?)(?=^## |\z)")
+          $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "StudyFlow $env:VERSION" }
+          $notes += "`n`n**Instalacja:** pobierz ``StudyFlow-Setup.exe`` i uruchom. Masz już StudyFlow? Aplikacja zaproponuje aktualizację sama (Ustawienia → O programie).`n`nSHA-256 ``StudyFlow-Setup.exe``: ``$hash``"
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\notes.md", $notes)
+
+      - name: GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist\StudyFlow-Setup.exe dist\SHA256SUMS.txt `
+            --title "StudyFlow $env:VERSION" --notes-file "$env:RUNNER_TEMP\notes.md"

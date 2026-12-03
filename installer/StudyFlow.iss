@@ -1,4 +1,4 @@
-﻿; StudyFlow — kreator instalacji i odinstalowania (Inno Setup 6.4+).
+﻿; StudyFlow — kreator instalacji i odinstalowania (Inno Setup 6.7+).
 ;
 ; Kompilacja:  ISCC installer\StudyFlow.iss [/DAppVersion=0.7.0] [/DUvVersion=… /DUvSha256=…]
 ; Wynik:       dist\StudyFlow-Setup.exe
@@ -13,6 +13,9 @@
 ; Opcje wybrane w kreatorze trafiają do {app}\installer.json — aplikacja stosuje je przy pierwszym starcie
 ; (studyflow/firstrun.py). AppId musi być równy winapp.SETUP_APP_ID.
 
+#if Ver < EncodeVer(6, 7, 0)
+  #error Potrzebny Inno Setup 6.7 lub nowszy (CreateCustomForm z rozmiarem, ExecAndLogOutput)
+#endif
 #ifndef AppVersion
   #define AppVersion "0.7.0"
 #endif
