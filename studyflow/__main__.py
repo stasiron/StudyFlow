@@ -25,6 +25,7 @@ import urllib.request
 import webbrowser
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from . import winapp
 from .config import (CONFIG_DIR, LOCAL_DIR, PACKAGE_DIR, add_project, default_data_dir, ensure_projects, load_config,
@@ -244,6 +245,29 @@ def run_project_window(project: dict, port: int | None = None) -> None:
         except Exception:  # noqa: BLE001
             pass
     app_module.window_hooks["focus"] = focus
+
+    site_win: dict = {}
+
+    def open_site(path: str):
+        """Strona nauki w drugim oknie (jedno na projekt — kolejne otwarcie tylko zmienia stronę)."""
+        url = f"http://127.0.0.1:{port}/nauka/{quote(path)}"
+        w = site_win.get("w")
+        if w is not None:
+            try:
+                w.load_url(url)
+                w.restore()
+                w.show()
+                w.on_top = True
+                w.on_top = False
+                return
+            except Exception:  # noqa: BLE001 — okno zamknięte w międzyczasie
+                site_win.clear()
+        w = webview.create_window(f"Nauka — {project['name']}", url, width=1180, height=880, min_size=(640, 480),
+                                  background_color="#F6F5F1", text_select=True)
+        w.events.shown += lambda: _set_window_icon(w)
+        w.events.closed += lambda: site_win.clear()
+        site_win["w"] = w
+    app_module.window_hooks["open_site"] = open_site
 
     def on_closing():
         running = [j for j in jobs.list_jobs() if j["status"] in ("queued", "running")]

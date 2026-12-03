@@ -509,3 +509,20 @@ pre.log { background: var(--surface-2); border: 1px solid var(--line); border-ra
 .mat .vtypes { display: inline-flex; gap: 2px; color: var(--faint); }
 .mat .vtypes .i { width: 12px; height: 12px; }
 .mat-crumbs .grow { flex: 1; }
+
+/* czas nauki */
+.study { display: flex; flex-direction: column; gap: 14px; }
+.study-nums { display: flex; gap: 26px; }
+.study-nums div { display: flex; flex-direction: column; }
+.study-nums b { font-size: 22px; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.study-nums span { font-size: 12.5px; color: var(--muted); }
+.study-bars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; height: 74px; align-items: end; }
+.study-bars .b { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+.study-bars .b i { width: 100%; max-width: 26px; background: var(--accent-soft); border-radius: 5px 5px 2px 2px; }
+.study-bars .b.today i { background: var(--accent); }
+.study-bars .b span { font-size: 11px; color: var(--faint); }
+.study-list { display: flex; flex-direction: column; gap: 6px; }
+.study-subj { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: inherit; text-decoration: none; }
+.study-subj .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.study-subj b { font-weight: 600; font-variant-numeric: tabular-nums; }
+a.study-subj:hover span { color: var(--accent); }

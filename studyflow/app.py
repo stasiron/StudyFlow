@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from . import (__version__, backup, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
-               tailnet, winapp, workspace)
+               study_time, tailnet, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
                     TERMINOLOGY, default_forms, get_store, new_id, next_semester_code, normalize_semester_code,
@@ -1213,6 +1213,33 @@ def open_launcher():
 
 
 window_hooks: dict[str, Any] = {}
+
+
+@app.post("/api/window/site")
+def window_site(item: dict = Body(default={})):
+    """Strona nauki w osobnym oknie StudyFlow (w trybie przeglądarki — panel otwiera nową kartę)."""
+    path = study_time.clean_path(item.get("path") or "index.html") or "index.html"
+    fn = window_hooks.get("open_site")
+    if fn:
+        fn(path)
+    return {"ok": bool(fn), "url": "/nauka/" + path}
+
+
+@app.post("/api/study-time")
+async def study_time_beat(request: Request):
+    """Aktywny czas na stronie nauki (czas.js wysyła navigator.sendBeacon — dowolny Content-Type)."""
+    try:
+        item = json.loads((await request.body()) or b"{}")
+    except ValueError:
+        raise HTTPException(400) from None
+    if not isinstance(item, dict):
+        raise HTTPException(400)
+    return {"ok": study_time.add(get_store().root, item.get("path", ""), item.get("seconds", 0))}
+
+
+@app.get("/api/study-time/summary")
+def study_time_summary(days: int = 14):
+    return study_time.summary(get_store(), max(7, min(days, 90)))
 
 
 @app.post("/api/window/focus")

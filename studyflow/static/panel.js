@@ -241,6 +241,7 @@ function viewToday() {
   left.append(sec("Do zrobienia"), h("div", { class: "card flush" }, todos.length ? todos : emptyBox("check", "Wszystko na bieżąco.")));
 
   const right = h("div", {});
+  right.append(sec("Czas nauki", h("a", { href: "#czytaj/index.html" }, "Strona nauki")), studyCard());
   right.append(sec("Nagrania z telefonu"), receiveCard());
   const upcoming = S.data.events.filter((e) => e.date >= S.today).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 5);
   right.append(sec("Nadchodzące terminy", h("a", { href: "#plan" }, "Wszystkie")), eventsCard(upcoming, "Brak zaplanowanych kolokwiów i egzaminów."));
@@ -458,6 +459,7 @@ function subjectCard(s) {
 }
 
 function viewSubject(r) {
+  loadStudy();
   const s = subj(r.args[0]);
   if (!s) return h("div", { class: "page" }, emptyBox("book", "Nie ma takiego przedmiotu.", btn("Wróć do przedmiotów", () => go("#przedmioty"))));
   const kinds = kindsOf(s.id);
@@ -526,7 +528,7 @@ function classCols(s, kind, d) {
     h("div", {},
       subjectPlanCard(s, kind),
       d.course && d.course.error ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, "Plan kursu (kurs.json) jest uszkodzony: " + d.course.error)) : null,
-      course ? [sec("Kurs", `${course.ready} z ${course.total}`), courseCard(s, kind, course)] : null,
+      course ? [sec("Kurs", [`${course.ready} z ${course.total}`, STUDY && STUDY.forms[s.id + "/" + kind] ? ` · nauka ${fmtSecs(STUDY.forms[s.id + "/" + kind])}` : ""].join("")), courseCard(s, kind, course)] : null,
       course && !other.length ? null : sec(course ? "Inne lekcje" : "Lekcje", other.length ? String(other.length) : null),
       course && !other.length ? null : h("div", { class: "card flush" }, other.length ? other.map((l) => lessonRow(l, false)) : emptyBox("sparkles", "Kliknij „Zrób lekcje”: Claude ułoży plan kursu i przygotuje pierwszą lekcję.")),
       d.refs.length ? [sec("Ściągi i słowniczek"), h("div", { class: "card flush" }, d.refs.map((l) => lessonRow(l, true)))] : null,
@@ -784,13 +786,68 @@ function viewReader(r) {
   const title = h("span", { class: "title" }, "");
   const frame = h("iframe", { src, title: "Strona nauki" });
   frame.addEventListener("load", () => { try { title.textContent = frame.contentDocument.title || ""; } catch { /* inna domena */ } });
+  readerTimer(frame);
+  const curPath = () => { try { const p = frame.contentWindow.location.pathname; if (p.startsWith("/nauka/")) return decodeURIComponent(p.slice(7)); } catch { /* */ } return path; };
+  const ownWindow = async () => {
+    const r = await api("/api/window/site", "POST", { path: curPath() });
+    if (!r.ok) window.open(r.url, "_blank");
+    if (history.length > 1) history.back(); else go("#dzis");
+  };
   return h("div", { class: "page wide" }, h("div", { class: "reader" },
     h("div", { class: "bar" },
       btn("Wróć", () => (history.length > 1 ? history.back() : go("#dzis")), "ghost sm", "back"),
       title, h("span", { class: "grow" }),
       btn("Odśwież", () => frame.contentWindow.location.reload(), "ghost sm", "refresh"),
+      btn("Osobne okno", ownWindow, "ghost sm", "layers", { title: "Otwórz stronę nauki w osobnym oknie — panel zostaje obok" }),
       h("a", { class: "btn ghost sm", href: src, target: "_blank", rel: "noopener", title: "Otwórz w przeglądarce (np. do druku)" }, icon("external"), "W przeglądarce")),
     frame));
+}
+
+// Czas nauki dla PDF-ów, zdjęć i innych plików w czytniku (strony HTML liczą się same przez _assets/czas.js)
+function readerTimer(frame) {
+  let acc = 0, last = Date.now(), lastAct = Date.now();
+  const act = () => { lastAct = Date.now(); };
+  ["mousemove", "keydown", "wheel", "mousedown"].forEach((e) => document.addEventListener(e, act, { passive: true }));
+  window.addEventListener("blur", act);  // klik w PDF przenosi fokus do ramki — to też aktywność
+  const flush = () => {
+    const sec_ = Math.round(acc / 1000); acc = 0;
+    let p = null; try { p = decodeURIComponent(frame.contentWindow.location.pathname.slice(7)); } catch { /* */ }
+    if (sec_ >= 1 && p) navigator.sendBeacon("/api/study-time", new Blob([JSON.stringify({ path: p, seconds: sec_ })], { type: "application/json" }));
+  };
+  let n = 0;
+  const t = setInterval(() => {
+    const now = Date.now();
+    if (!document.body.contains(frame)) { flush(); clearInterval(t); return; }
+    let self = false; try { self = !!frame.contentWindow.__sfTime; } catch { /* */ }
+    if (!self && document.visibilityState === "visible" && document.hasFocus() && now - lastAct < 10 * 60000) acc += Math.min(now - last, 10000);
+    last = now;
+    if (++n % 6 === 0) flush();
+  }, 5000);
+}
+
+// Czas nauki — podsumowanie z /api/study-time/summary (odświeżane co najwyżej raz na minutę)
+let STUDY = null, studyAt = 0;
+function loadStudy() {
+  if (Date.now() - studyAt < 60000) return;
+  studyAt = Date.now();
+  api("/api/study-time/summary?days=14").then((r) => { const changed = JSON.stringify(r) !== JSON.stringify(STUDY); STUDY = r; if (changed) { rendered.sig = null; render(); } }).catch(() => {});
+}
+function studyCard() {
+  loadStudy();
+  const st = STUDY;
+  if (!st) return h("div", { class: "card small muted" }, "Wczytuję…");
+  if (!st.total) return h("div", { class: "card small muted" }, icon("clock"), " Tu zobaczysz, ile czasu uczysz się na stronie nauki. Liczy się tylko aktywny czas w aplikacji.");
+  const week = st.daily.slice(-7), max = Math.max(60, ...week.map((d) => d.secs));
+  const bars = h("div", { class: "study-bars" }, week.map((d) => h("div", { class: "b" + (d.date === S.today ? " today" : ""), title: `${cap(plDate(d.date))}: ${d.secs ? fmtSecs(d.secs) : "—"}` },
+    h("i", { style: { height: `${Math.max(d.secs ? 6 : 2, Math.round((d.secs / max) * 100))}%` } }), h("span", {}, WD_SHORT[(parseISO(d.date).getDay() + 6) % 7]))));
+  const subjects = st.subjects.slice(0, 4).map((x) => h("div", { class: "study-subj" }, h("span", { class: "dot", style: { background: subjColor(x.id) } }), h("span", { class: "grow" }, x.name), h("b", {}, fmtSecs(x.secs))));
+  return h("div", { class: "card study" },
+    h("div", { class: "study-nums" },
+      h("div", {}, h("b", {}, st.today ? fmtSecs(st.today) : "0 min"), h("span", {}, "dziś")),
+      h("div", {}, h("b", {}, fmtSecs(st.week) || "0 min"), h("span", {}, "ostatnie 7 dni"))),
+    bars, subjects.length ? h("div", { class: "study-list" }, subjects) : null,
+    st.top_week.length ? h("details", { class: "adv" }, h("summary", {}, "Najdłużej czytane w tym tygodniu"),
+      h("div", { class: "study-list" }, st.top_week.slice(0, 6).map((x) => h("a", { class: "study-subj", href: readerHref(x.path) }, h("span", { class: "grow" }, x.title), h("b", {}, fmtSecs(x.secs)))))) : null);
 }
 
 // ================================================================= NAGRANIA
@@ -1253,7 +1310,8 @@ function courseCard(s, kind, course) {
     const st = COURSE_STATE[l.state];
     const text = h("div", { class: "grow" },
       h("div", { style: "font-weight:560" }, `${l.n}. ${l.title}`),
-      l.goal || l.time ? h("div", { class: "small muted" }, [l.goal, l.time].filter(Boolean).join(" · ")) : null);
+      l.goal || l.time || (l.path && STUDY && STUDY.paths[l.path]) ? h("div", { class: "small muted" }, [l.goal, l.time,
+        l.path && STUDY && STUDY.paths[l.path] ? `uczysz się ${fmtSecs(STUDY.paths[l.path])}` : null].filter(Boolean).join(" · ")) : null);
     if (l.path) {
       rows.push(h("div", { class: "lesson", onclick: () => go(readerHref(l.path)) },
         h("div", { class: "ic" }, icon(l.state === "done" ? "check" : "sparkles")), text,
