@@ -56,10 +56,15 @@ def import_file(src: Path, original_name: str | None = None, move: bool = False,
 
     inbox = store.root / INBOX_DIR
     dst = _unique(inbox / original_name)
-    if move:
-        shutil.move(str(src), dst)
-    else:
-        shutil.copy2(src, dst)
+    try:
+        if move:
+            shutil.move(str(src), dst)
+        else:
+            shutil.copy2(src, dst)
+    except BaseException:
+        if src.exists():
+            dst.unlink(missing_ok=True)  # niepełna kopia (np. brak miejsca na dysku) — oryginał został
+        raise
 
     rec = {
         "id": new_id(),
@@ -159,11 +164,16 @@ class FolderWatcher:
     przestanie się zmieniać (LocalSend skończył zapis)."""
 
     POLL = 3.0
+    LOCKED_TRIES = 40  # ~2 minuty prób dla pliku zablokowanego przez inny program
 
     def __init__(self):
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._sizes: dict[Path, tuple[int, int]] = {}
+        # pliki, których import się nie udał → podpis (rozmiar, czas) z chwili błędu; ponawiamy dopiero, gdy plik
+        # się zmieni. Zablokowany plik (PermissionError) próbujemy LOCKED_TRIES razy, potem tak samo czekamy.
+        self._failed: dict[Path, tuple[int, int]] = {}
+        self._locked: dict[Path, int] = {}
         self.receive_until: float = 0.0
         self.receive_baseline: set[Path] = set()
         self.receive_folder: Path | None = None
@@ -239,17 +249,31 @@ class FolderWatcher:
                 continue  # jeszcze się zapisuje
             if path.name.endswith((".part", ".tmp", ".crdownload")):
                 continue
+            if self._failed.get(path) == sig:
+                continue  # już się nie udało, a plik się nie zmienił
             try:
                 rec = import_file(path, move=move)
             except PermissionError:
-                continue  # plik wciąż zablokowany
+                n = self._locked[path] = self._locked.get(path, 0) + 1
+                if n >= self.LOCKED_TRIES:
+                    log.warning("Pomijam %s: plik wciąż zablokowany przez inny program", path.name)
+                    self._failed[path] = sig
+                    self._locked.pop(path, None)
+                continue
+            except Exception:  # noqa: BLE001 — jeden zły plik nie może zatrzymać reszty ani wracać co 3 s
+                log.exception("Nie udało się zaimportować %s — spróbuję ponownie, gdy plik się zmieni", path.name)
+                self._failed[path] = sig
+                continue
+            self._locked.pop(path, None)
+            self._failed.pop(path, None)
             self._sizes.pop(path, None)
             if not move:
                 self.receive_baseline.add(path)
                 self.received.append(rec.get("original_name", path.name))
-        for p in list(self._sizes):
-            if p not in seen:
-                self._sizes.pop(p, None)
+        for d in (self._sizes, self._failed, self._locked):
+            for p in list(d):
+                if p not in seen:
+                    d.pop(p, None)
 
 
 watcher = FolderWatcher()

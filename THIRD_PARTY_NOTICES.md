@@ -72,6 +72,7 @@ Instalator pobiera je z PyPI (`uv sync` z pliku `uv.lock`, z kontrolą sum). Lis
 | python-multipart | 0.0.34 | Apache-2.0 | https://github.com/Kludex/python-multipart |
 | pythonnet | 3.2.1 | MIT | https://pythonnet.github.io/ |
 | pywebview | 6.2.1 | BSD | https://pywebview.flowrl.com/ |
+| segno | 1.6.6 | BSD | https://github.com/heuer/segno/ |
 | starlette | 1.10.0 | BSD-3-Clause | https://github.com/Kludex/starlette |
 | typing_extensions | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
 | typing-inspection | 0.4.5 | MIT | https://github.com/pydantic/typing-inspection |

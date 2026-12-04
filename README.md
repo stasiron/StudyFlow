@@ -158,9 +158,19 @@ W **Ustawieniach → Telefon i Tailnet** wybierasz, co ma się samo włączać p
   `https://<komputer>.<tailnet>.ts.net:8443/` (kolejne strony i projekty: 8444, 8445…), tylko na Twoich urządzeniach
   w sieci Tailscale, nie w internecie. Linki do konkretnego przedmiotu: przycisk **„Na telefon”** w jego zakładce.
   Pliki wewnętrzne (`studyflow.json`, `.studyflow`, `.claude`) nie są udostępniane.
-- Obie strony działają, dopóki okno projektu jest otwarte. Na dole paska bocznego każda ma swój wiersz ze stanem
-  (działa / wyłączona / błąd), **przełącznikiem** i — gdy działa — przyciskiem **przeładuj** (zdejmuje adres i stawia
-  od nowa) oraz „kopiuj link”. Przełącznik jest zapamiętany: włączona strona włącza się sama przy każdym starcie StudyFlow.
+- **Strona lokalnie** (tylko pasek boczny) — strona nauki w domowej sieci Wi-Fi, bez Tailscale: zeskanuj kod QR
+  telefonem podłączonym do tej samej sieci. Serwer tylko do odczytu słucha wyłącznie na prywatnym adresie komputera
+  (192.168.x.x / 10.x / 172.16–31.x), odpowiada tylko urządzeniom z sieci lokalnej i tylko z kluczem z kodu QR
+  (zapisywanym w ciasteczku), sprawdza nagłówek Host. Nie jest dostępna z internetu i nie włącza się sama — działa do
+  zamknięcia okna. **Nowy link** zmienia klucz: stare kody QR i telefony tracą dostęp. Połączenie to zwykły HTTP, więc
+  w sieci, którą Windows oznaczył jako **publiczną**, strona domyślnie się nie włącza — StudyFlow pyta „czy na pewno?”,
+  a po zgodzie cały czas pokazuje ostrzeżenie (lepiej użyć strony w Tailnet). Po zmianie sieci (np. z domu do
+  kawiarni) strona sama się wyłącza. Przy pierwszym włączeniu Windows może zapytać o zaporę dla Pythona — zezwól
+  tylko w sieciach prywatnych.
+- Wszystkie trzy strony działają, dopóki okno projektu jest otwarte. Na dole paska bocznego każda ma swój wiersz ze
+  stanem (działa / wyłączona / błąd), **przełącznikiem** i — gdy działa — **kodem QR** do zeskanowania telefonem oraz
+  przyciskiem **przeładuj** (zdejmuje adres i stawia od nowa). Przełączniki Tailnet są zapamiętane: włączona strona
+  włącza się sama przy każdym starcie StudyFlow.
 - **Uruchamiaj StudyFlow po zalogowaniu do Windows** — po restarcie komputera StudyFlow sam otwiera ten projekt
   (razem z włączonymi stronami w Tailnet). To skrót w Autostarcie (`shell:startup`), bez uprawnień administratora.
   Jeśli Tailscale prosi o administratora: masz ręcznie udostępniony folder (`tailscale serve <folder>`) —

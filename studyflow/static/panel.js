@@ -65,6 +65,7 @@ const ICONS = {
   download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
   move: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M9.5 13.5h6M13 11l2.5 2.5L13 16"/>',
   send: '<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>',
+  qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM18 18h2.5v2.5H18zM18 14h2.5M14 18v2.5h2"/>',
   upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
 };
 function icon(name, cls) {
@@ -1552,7 +1553,7 @@ function tailnetStatus(which, wanted) {
   if (t.busy) return statusRow(true, `${what}: włączam w Tailnet…`, null, "loader");
   if (t.active) return h("div", { class: "stack", style: "gap:8px" },
     statusRow(true, `${what} jest w Tailnet`, t.url),
-    h("div", { class: "row" }, btn("Kopiuj link", () => copyText(t.url), "sm", "doc"), h("a", { class: "btn ghost sm", href: t.url, target: "_blank", rel: "noopener" }, icon("external"), "Otwórz")));
+    h("div", { class: "row" }, btn("Kod QR", () => qrDialog(which), "sm", "qr"), btn("Kopiuj link", () => copyText(t.url), "ghost sm", "doc"), h("a", { class: "btn ghost sm", href: t.url, target: "_blank", rel: "noopener" }, icon("external"), "Otwórz")));
   if (t.error) return h("div", { class: "note warn" }, icon("alert"), h("div", { class: "stack", style: "gap:8px" },
     h("div", {}, t.error),
     t.fix ? h("div", { class: "row" }, t.fix.startsWith("http") ? h("a", { href: t.fix, target: "_blank", rel: "noopener" }, t.fix)
@@ -1631,31 +1632,88 @@ function renderActivity() {
   }));
 }
 
-// ================================================================= PASEK BOCZNY: strona w Tailnet
-// jeden przycisk: włącza stronę albo przeładowuje (zdejmuje adres i lokalny serwer, potem stawia od nowa)
-// Pasek boczny: dwie strony w Tailnet — panel sterowania (budzenie rozmów Claude) i strona nauki.
-// Przełącznik zapisuje wybór w ustawieniach projektu, więc strona włącza się sama przy każdym starcie StudyFlow.
+// ================================================================= PASEK BOCZNY: strony na telefon
+// Trzy strony: panel sterowania i strona nauki w Tailnet oraz strona nauki w sieci lokalnej (lan.py).
+// Przełączniki Tailnet zapisują wybór w ustawieniach projektu (włączają się przy każdym starcie StudyFlow);
+// strona lokalna nie — działa tylko do zamknięcia okna. Przy każdej działającej stronie jest kod QR.
 const TS_ROWS = [
   { which: "panel", title: "Panel sterowania", state: "tailnet_panel", setting: "tailnet_panel" },
   { which: "site", title: "Strona w Tailnet", state: "tailnet", setting: "tailnet_site" },
+  { which: "local", title: "Strona lokalnie", state: "lan", setting: null },
 ];
 async function tailnetReload(which = "site") {
   const row = TS_ROWS.find((r) => r.which === which);
   const t = S[row.state] || {};
   if (t.busy) return;
+  if (which === "local" && t.active && !await ask("Nowy link do strony lokalnej?",
+    "Telefony, które już ją otwierały, i stare kody QR stracą dostęp — trzeba będzie zeskanować nowy kod.", "Nowy link")) return;
   S[row.state] = { ...t, busy: true, reloading: !!t.active, error: "" }; renderTailnet();
-  try { await api("/api/tailnet/restart", "POST", { which }); } catch { /* komunikat pokazał api() */ }
+  try {
+    if (which === "local") { await api(t.active ? "/api/lan/renew" : "/api/lan/toggle", "POST", { on: true, allow_public: !!t.active && t.network === "Public" }); waitForQr(which); }
+    else await api("/api/tailnet/restart", "POST", { which });
+  } catch { /* komunikat pokazał api() */ }
   refresh();
 }
 async function tailnetToggle(which, on) {
   const row = TS_ROWS.find((r) => r.which === which);
-  S.data.settings[row.setting] = on;
+  if (row.setting) S.data.settings[row.setting] = on;
   S[row.state] = { ...(S[row.state] || {}), busy: on, active: false, error: "" }; renderTailnet();
   try {
-    await api("/api/tailnet/toggle", "POST", { which, on });
-    toast(on ? `${row.title}: włączam — będzie się włączać przy każdym starcie StudyFlow` : `${row.title}: wyłączona (zapamiętane)`, 4000);
+    if (which === "local") {
+      await api("/api/lan/toggle", "POST", { on });
+      toast(on ? "Strona lokalnie: włączam — zeskanuj kod QR telefonem w tej samej sieci Wi-Fi" : "Strona lokalnie: wyłączona", 5000);
+      if (on) waitForQr(which);
+    } else {
+      await api("/api/tailnet/toggle", "POST", { which, on });
+      toast(on ? `${row.title}: włączam — będzie się włączać przy każdym starcie StudyFlow` : `${row.title}: wyłączona (zapamiętane)`, 4000);
+    }
   } catch { /* komunikat pokazał api() */ }
   refresh();
+}
+// po włączeniu strony lokalnej od razu pokazujemy kod QR (gdy serwer już stoi);
+// w sieci publicznej serwer się nie włącza — pytamy, czy na pewno (zwykły HTTP widzą inni w tej sieci)
+async function waitForQr(which, asked = false) {
+  const row = TS_ROWS.find((r) => r.which === which);
+  for (let i = 0; i < 80; i++) {  // sprawdzenie rodzaju sieci w Windows trwa do kilku sekund
+    await new Promise((r) => setTimeout(r, 300));
+    const st = await api("/api/state").catch(() => null);
+    const t = st && st[row.state];
+    if (t && t.busy) continue;
+    if (t) { S[row.state] = t; renderTailnet(); }
+    if (t && t.public_blocked && !asked) return confirmPublic(which);
+    if (t && t.active) qrDialog(which);
+    return;
+  }
+}
+async function confirmPublic(which) {
+  const yes = await ask("Sieć publiczna — czy na pewno chcesz to zrobić?",
+    "Windows oznaczył tę sieć jako publiczną (np. kawiarnia, akademik, hotel). Strona lokalna używa zwykłego, nieszyfrowanego HTTP — inne osoby w tej sieci mogłyby podejrzeć przesyłane strony nauki (klucz z kodu QR też). Bezpieczniej: strona w Tailnet. Jeśli to Twoja sieć domowa, oznacz ją w Windows jako prywatną (Ustawienia → Sieć i Internet → właściwości sieci → Prywatna).",
+    "Włącz mimo to", true);
+  if (!yes) { toast("Strona lokalnie została wyłączona — w sieci publicznej użyj strony w Tailnet", 6000); await api("/api/lan/toggle", "POST", { on: false }).catch(() => null); refresh(); return; }
+  S.lan = { ...(S.lan || {}), busy: true, error: "", public_blocked: false }; renderTailnet();
+  await api("/api/lan/toggle", "POST", { on: true, allow_public: true }).catch(() => null);
+  waitForQr(which, true);
+}
+const QR_INFO = {
+  panel: ["Panel sterowania na telefonie", "Zeskanuj aparatem telefonu z włączonym Tailscale (to samo konto). Działa tylko na Twoich urządzeniach, nie w internecie."],
+  site: ["Strona nauki przez Tailnet", "Zeskanuj aparatem telefonu z włączonym Tailscale (to samo konto). Połączenie szyfrowane, tylko Twoje urządzenia — działa też poza domem."],
+  local: ["Strona nauki w sieci lokalnej", "Zeskanuj aparatem telefonu połączonego z tą samą siecią Wi-Fi co komputer. Strona odpowiada tylko urządzeniom z sieci lokalnej i tylko z kluczem z tego kodu — nie jest dostępna z internetu. Działa, dopóki to okno jest otwarte."],
+};
+function qrDialog(which) {
+  const row = TS_ROWS.find((r) => r.which === which);
+  const t = S[row.state] || {};
+  if (!t.active || !t.url) { toast(`${row.title} jest wyłączona — włącz ją przełącznikiem na pasku bocznym`); return; }
+  const [title, lead] = QR_INFO[which];
+  const shown = which === "local" ? t.url.replace(/\?k=.*$/, "") : t.url;  // klucza nie pokazujemy w tekście
+  modal(h("h2", {}, title), h("p", { class: "lead" }, lead),
+    h("div", { class: "qr-box" }, h("img", { src: `/api/qr?which=${which}&t=${Date.now()}`, alt: `Kod QR: ${shown}`, width: 228, height: 228 })),
+    h("div", { class: "small muted", style: "text-align:center;overflow-wrap:anywhere" }, shown),
+    which === "local" && t.network === "Public" ? h("div", { class: "note warn" }, icon("alert"), h("div", {},
+      h("b", {}, "Sieć publiczna. "), "Połączenie nie jest szyfrowane — inne osoby w tej sieci mogą podejrzeć strony. Wyłącz stronę, gdy skończysz, albo użyj strony w Tailnet.")) : null,
+    which === "local" ? h("div", { class: "note" }, icon("info"), h("div", {},
+      "Jeśli telefon nie może się połączyć: Windows mógł zapytać o zaporę dla Pythona — zezwól tylko w sieciach prywatnych. W sieci publicznej (kawiarnia, akademik) używaj strony w Tailnet.")) : null,
+    acts(which === "local" ? btn("Nowy link", () => { closeModal(); tailnetReload("local"); }, "ghost", "refresh", { title: "Nowy klucz: stare kody i telefony tracą dostęp" }) : null,
+      btn("Kopiuj link", () => copyText(t.url), "ghost", "doc"), btn("Gotowe", closeModal, "primary")));
 }
 function renderTailnet() {
   const box = document.getElementById("tailnet-box");
@@ -1663,9 +1721,9 @@ function renderTailnet() {
   const rows = TS_ROWS.map((r) => {
     const t = S[r.state] || {};
     const st = t.busy ? "busy" : t.active ? "on" : t.error ? "err" : "off";
-    return { ...r, t, st, on: !!S.data.settings[r.setting] || st === "on" || st === "busy" };
+    return { ...r, t, st, on: (r.setting && !!S.data.settings[r.setting]) || st === "on" || st === "busy" };
   });
-  const sig = JSON.stringify(rows.map((r) => [r.st, r.on, r.t.url, r.t.error, !!r.t.reloading]));
+  const sig = JSON.stringify(rows.map((r) => [r.st, r.on, r.t.url, r.t.error, !!r.t.reloading, r.t.network, !!r.t.public_blocked]));
   if (box.dataset.sig === sig) return; // bez podmiany przycisków co 2 s (kliknięcie nie ginie)
   box.dataset.sig = sig;
   box.replaceChildren(...rows.map(tailnetRow));
@@ -1673,18 +1731,20 @@ function renderTailnet() {
 function tailnetRow({ which, title, t, st, on }) {
   const sub = {
     busy: h("span", {}, t.reloading ? "Przeładowuję…" : "Włączam…"),
-    on: h("span", {}, "Działa · ", h("a", { href: "#", title: t.url, onclick: (e) => { e.preventDefault(); copyText(t.url); } }, "kopiuj link")),
-    err: h("span", {}, "Błąd · ", h("a", { href: "#ustawienia", title: t.error }, "szczegóły")),
-    off: h("span", {}, "Wyłączona"),
+    on: h("span", {}, which === "local" && t.network === "Public" ? h("b", { class: "ts-pub", title: "Sieć publiczna: połączenie nieszyfrowane" }, "sieć publiczna · ") : "Działa · ", h("a", { href: "#", title: "Pokaż kod QR do zeskanowania telefonem", onclick: (e) => { e.preventDefault(); qrDialog(which); } }, "kod QR")),
+    err: t.public_blocked ? h("span", {}, "Sieć publiczna · ", h("a", { href: "#", title: t.error, onclick: (e) => { e.preventDefault(); confirmPublic(which); } }, "włączyć?"))
+      : h("span", {}, "Błąd · ", h("a", { href: "#ustawienia", title: t.error }, "szczegóły")),
+    off: h("span", {}, which === "local" ? "Wyłączona · tylko Wi-Fi" : "Wyłączona"),
   }[st];
-  const label = on ? `Wyłącz: ${title}` : `Włącz: ${title} (będzie się włączać przy każdym starcie)`;
+  const label = on ? `Wyłącz: ${title}` : which === "local" ? `Włącz: ${title} (tylko w sieci lokalnej, do zamknięcia okna)` : `Włącz: ${title} (będzie się włączać przy każdym starcie)`;
   const sw = h("label", { class: "ts-sw", title: label },
     h("input", { type: "checkbox", checked: on, disabled: st === "busy", "aria-label": label, onchange: (e) => tailnetToggle(which, e.target.checked) }),
     h("span", {}));
-  const again = st === "on" ? "Przeładuj (zdejmuje adres i stawia od nowa)" : st === "err" ? "Spróbuj ponownie" : null;
+  const again = st === "on" ? (which === "local" ? "Nowy link (stare kody QR przestają działać)" : "Przeładuj (zdejmuje adres i stawia od nowa)") : st === "err" ? "Spróbuj ponownie" : null;
   return h("div", { class: "ts-row", "data-st": st },
     h("span", { class: "ts-dot" }),
     h("div", { class: "ts-txt" }, h("div", { class: "ts-t" }, title), h("div", { class: "ts-s" }, sub)),
+    st === "on" ? h("button", { type: "button", class: "btn ghost icon sm ts-btn", title: "Kod QR", "aria-label": `Kod QR: ${title}`, onclick: () => qrDialog(which) }, icon("qr")) : null,
     again ? h("button", { type: "button", class: "btn ghost icon sm ts-btn", title: again, "aria-label": again, onclick: () => tailnetReload(which) }, icon("refresh")) : null,
     sw);
 }
@@ -1698,7 +1758,7 @@ function parseRoute() {
   return { view: VIEWS[view] ? view : "dzis", args: rest.map((x) => { try { return decodeURIComponent(x); } catch { return x; } }), raw };
 }
 function stateSig() {
-  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.tailnet_panel, S.winstart, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status), S.update,
+  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.tailnet_panel, S.lan, S.winstart, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status), S.update,
     ENGINE && [ENGINE.installed, ENGINE.models, ENGINE.diarization_ready, ENGINE.error], CLAUDE && CLAUDE.installed]);
 }
 function render(force) {
@@ -1787,11 +1847,23 @@ document.addEventListener("drop", (e) => {
 // lekcje robione ręcznie w rozmowie z Claude: odśwież listę lekcji w widoku przedmiotu
 setInterval(() => {
   const box = document.querySelector("[data-class]");
-  if (!box) return;
+  if (!box || document.hidden) return;
   const key = box.dataset.class;
   loadClass(key).then((changed) => { if (changed) render(true); });
 }, 8000);
 
-refresh(); refreshStatus();
-setInterval(refresh, 2000);
-setInterval(refreshStatus, 30000);
+// Odświeżanie: co 2 s, gdy okno jest na wierzchu; co 10 s, gdy pracujesz w innym programie;
+// wcale, gdy okno jest schowane w zasobniku albo zminimalizowane (zadania i tak działają na serwerze).
+// Po powrocie do okna — od razu.
+let pollTimer = 0, lastStatus = Date.now();
+function poll() {
+  clearTimeout(pollTimer);
+  if (document.hidden) return;  // wznowi „visibilitychange”
+  refresh();
+  if (Date.now() - lastStatus > 30000) { lastStatus = Date.now(); refreshStatus(); }
+  pollTimer = setTimeout(poll, document.hasFocus() ? 2000 : 10000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+window.addEventListener("focus", poll);
+refreshStatus();
+poll();

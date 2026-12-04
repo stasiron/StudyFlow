@@ -1,6 +1,7 @@
 """Serwer panelu StudyFlow (FastAPI)."""
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -16,12 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, materials, publish, schedule, site,
-               study_time, tailnet, updates, winapp, workspace)
+from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, lan, materials, publish, schedule,
+               site, study_time, tailnet, updates, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
                     TERMINOLOGY, default_forms, get_store, new_id, next_semester_code, normalize_semester_code,
@@ -94,6 +95,7 @@ async def lifespan(_app: FastAPI):
     chat.stop_all()
     for share in tailnet.SHARES.values():
         share.stop()
+    lan.site.stop()
 
 
 app = FastAPI(title="StudyFlow", version=__version__, lifespan=lifespan)
@@ -171,6 +173,7 @@ def state() -> dict[str, Any]:
         "receive_folder": str(store.receive_folder()),
         "tailnet": tailnet.site.state(),
         "tailnet_panel": tailnet.panel.state(),
+        "lan": lan.site.state(),
         "winstart": _winstart_state(),
         "site_repo": publish.saved_remote(store),
         "session_name": claude_tools.session_name(),
@@ -884,6 +887,43 @@ def tailnet_toggle(item: dict = Body(...)):
     else:
         share.stop()
     return share.state()
+
+
+# ------------------------------------------------------------------ strona nauki w sieci lokalnej (lan.py)
+@app.post("/api/lan/toggle")
+def lan_toggle(item: dict = Body(...)):
+    """Nie zapisujemy wyboru: strona w sieci lokalnej działa tylko do zamknięcia okna i nie włącza się sama.
+    W sieci publicznej włącza się tylko z {"allow_public": true} — po potwierdzeniu w panelu („Czy na pewno?”)."""
+    if item.get("on"):
+        lan.site.start_async(get_store().root, _project_id(), allow_public=bool(item.get("allow_public")))
+    else:
+        lan.site.stop()
+    return lan.site.state()
+
+
+@app.post("/api/lan/renew")
+def lan_renew():
+    """Nowy klucz (i link): stare kody QR, zakładki i ciasteczka na telefonach przestają działać.
+    Zgoda na sieć publiczną zostaje, jeśli strona już w niej działa."""
+    allow = lan.site.state().get("network") == "Public" and lan.site.state().get("active")
+    lan.site.start_async(get_store().root, _project_id(), new_token=True, allow_public=bool(allow))
+    return lan.site.state()
+
+
+@app.get("/api/qr")
+def qr_code(which: str = "site"):
+    """Kod QR (SVG) z aktualnym adresem jednej z trzech stron — tylko tych, nie dowolnego tekstu."""
+    import segno  # noqa: PLC0415
+    states = {"site": tailnet.site.state, "panel": tailnet.panel.state, "local": lan.site.state}
+    if which not in states:
+        raise HTTPException(400, "Nieznana strona")
+    url = states[which]().get("url")
+    if not url:
+        raise HTTPException(404, "Strona jest wyłączona")
+    buf = io.BytesIO()
+    segno.make(url, error="m").save(buf, kind="svg", scale=6, border=2, dark="#000", light="#fff", xmldecl=False,
+                                    svgclass=None, lineclass=None)
+    return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
 
 
 # ------------------------------------------------------------------ aktualizacje i licencje (Ustawienia → O programie)

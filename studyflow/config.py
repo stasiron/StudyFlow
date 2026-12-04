@@ -12,7 +12,7 @@ import json
 import os
 import sys
 import threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "StudyFlow"
@@ -116,16 +116,47 @@ def load_config() -> AppConfig:
         if _config is None or _mtime() != _loaded_mtime:
             _loaded_mtime = _mtime()
             cfg = AppConfig()
-            if CONFIG_FILE.exists():
-                try:
-                    raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-                    for k, v in raw.items():
-                        if hasattr(cfg, k):
-                            setattr(cfg, k, v)
-                except (OSError, json.JSONDecodeError):
-                    pass
+            raw = _read_config_file()
+            for k, v in raw.items():
+                if k in _FIELDS:
+                    setattr(cfg, k, v)
+            # pola nieznane tej wersji (zapisane przez nowszą) wracają do pliku przy zapisie — inaczej powrót
+            # do starszej wersji i z powrotem kasowałby ustawienia
+            cfg._unknown = {k: v for k, v in raw.items() if k not in _FIELDS}
             _config = cfg
         return _config
+
+
+_FIELDS = {f.name for f in fields(AppConfig)}
+
+
+def _backup_file() -> Path:
+    return CONFIG_FILE.with_name("config.bak.json")
+
+
+def _read_config_file() -> dict:
+    """config.json, a gdy jest uszkodzony — ostatnia dobra kopia (config.bak.json). Uszkodzony plik zostaje
+    obok jako config.broken-<data>.json, żeby żaden późniejszy zapis (np. pusta lista projektów) go nie zatarł."""
+    if not CONFIG_FILE.exists():
+        return {}
+    try:
+        raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return raw
+    except (OSError, ValueError):
+        pass
+    try:
+        from datetime import date  # noqa: PLC0415
+        broken = CONFIG_FILE.with_name(f"config.broken-{date.today()}.json")
+        if not broken.exists():
+            broken.write_bytes(CONFIG_FILE.read_bytes())
+    except OSError:
+        pass
+    try:
+        raw = json.loads(_backup_file().read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _slug(text: str) -> str:
@@ -193,8 +224,17 @@ def save_config(cfg: AppConfig) -> None:
     global _config, _loaded_mtime
     with _lock:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        # poprzednia dobra wersja pliku → config.bak.json (z niej wczytamy listę projektów, gdyby config.json
+        # się uszkodził, np. przy wyłączeniu prądu w trakcie zapisu)
+        try:
+            prev = CONFIG_FILE.read_text(encoding="utf-8")
+            if isinstance(json.loads(prev), dict):
+                _backup_file().write_text(prev, encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+        data = {**getattr(cfg, "_unknown", {}), **asdict(cfg)}
         tmp = CONFIG_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(asdict(cfg), indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(CONFIG_FILE)
         _config = cfg
         _loaded_mtime = _mtime()

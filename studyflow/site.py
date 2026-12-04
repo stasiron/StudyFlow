@@ -319,15 +319,19 @@ class LessonWatcher:
         store = get_store()
         base = store.root / SUBJECTS_DIR
         items = []
-        for p in base.glob("*/*/lessons/*.html"):
-            items.append((str(p), p.stat().st_mtime))
-        for p in base.glob("*/*/reference/*.html"):
-            items.append((str(p), p.stat().st_mtime))
-        for p in base.glob(f"*/*/{COURSE_FILE}"):
-            items.append((str(p), p.stat().st_mtime))
+
+        def add(p: Path) -> None:
+            try:
+                items.append((str(p), p.stat().st_mtime))
+            except OSError:
+                pass  # plik zniknął w trakcie skanu (np. usunięty w Eksploratorze)
+
+        for pattern in ("*/*/lessons/*.html", "*/*/reference/*.html", f"*/*/{COURSE_FILE}"):
+            for p in base.glob(pattern):
+                add(p)
         for p in base.glob(f"*/*/{materials.MATERIALS_DIR}/**/*"):  # materiały wrzucone w Eksploratorze
             if materials.TEXT_DIR not in p.parts:
-                items.append((str(p), p.stat().st_mtime))
+                add(p)
         return tuple(sorted(items))
 
     def start(self):
@@ -337,9 +341,10 @@ class LessonWatcher:
         while not self._stop.wait(5):
             try:
                 sig = self._signature()
-                if self._sig is not None and sig != self._sig:
+                changed = self._sig is not None and sig != self._sig
+                self._sig = sig  # przed przebudową: gdy się nie uda, nie powtarzamy jej co 5 s w nieskończoność
+                if changed:
                     rebuild()
-                self._sig = sig
             except Exception:  # noqa: BLE001
                 log.exception("lesson watcher")
 

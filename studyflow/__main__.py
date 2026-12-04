@@ -29,12 +29,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import __version__, winapp
-from .config import (CONFIG_DIR, LOCAL_DIR, PACKAGE_DIR, add_project, apply_uv_env, default_data_dir, ensure_projects,
-                     load_config, remove_project, save_config, set_active_project)
+from .config import (CONFIG_DIR, LOCAL_DIR, PACKAGE_DIR, add_project, apply_uv_env, backup_root, default_data_dir,
+                     ensure_projects, load_config, remove_project, save_config, set_active_project)
 
 ICON = winapp.ICON
 ICON_PNG = PACKAGE_DIR / "static" / "icon.png"
 LOG_FILE = LOCAL_DIR / "studyflow.log"
+LOG_MAX = 5 * 1024 * 1024
 RUN_DIR = LOCAL_DIR / "running"
 APP_DIR = PACKAGE_DIR.parent
 log = logging.getLogger("studyflow")
@@ -56,6 +57,13 @@ def _free_port() -> int:
 def _setup_logging() -> None:
     """pythonw nie ma konsoli (sys.stdout = None) — wszystko idzie do pliku logu."""
     LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    # log rośnie z każdym uruchomieniem: powyżej LOG_MAX zaczynamy nowy (poprzedni zostaje jako studyflow.log.1).
+    # Rotacja tylko przy starcie — kilka okien (procesów) pisze do jednego pliku, w trakcie nie da się go przenieść.
+    try:
+        if LOG_FILE.stat().st_size > LOG_MAX:
+            LOG_FILE.replace(LOG_FILE.with_name(LOG_FILE.name + ".1"))
+    except OSError:
+        pass  # brak pliku albo używa go inne okno — spróbujemy przy następnym starcie
     handlers: list[logging.Handler] = [logging.FileHandler(LOG_FILE, encoding="utf-8")]
     if sys.stdout is None or sys.stderr is None:
         f = open(LOG_FILE, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
@@ -649,6 +657,21 @@ def run_install(desktop: bool = True) -> None:
     _update_jump_list()
 
 
+def _user_data_inside(folder: Path) -> bool:
+    """Czy w folderze leżą dane użytkownika: projekt, kopie zapasowe albo ustawienia."""
+    folder = folder.resolve()
+    cfg = load_config()
+    places = [Path(p["path"]) for p in cfg.projects] + [Path(cfg.data_dir), backup_root(), CONFIG_DIR]
+    for place in places:
+        try:
+            place = place.expanduser().resolve()
+        except OSError:
+            continue
+        if place == folder or folder in place.parents:
+            return True
+    return False
+
+
 def run_uninstall(quiet: bool = False) -> None:
     if sys.platform != "win32":
         return
@@ -664,6 +687,8 @@ def run_uninstall(quiet: bool = False) -> None:
         _message_box("StudyFlow jest włączony. Zamknij wszystkie jego okna i spróbuj ponownie.")
         return
     installed = winapp.is_installed_copy()  # kopia z instalatora: usuwamy też jej folder
+    if installed and _user_data_inside(APP_DIR):
+        installed = False  # projekt albo kopie zapasowe w folderze programu — nie kasujemy go w całości
     folder = f"\n\nUsunę też folder programu:\n{APP_DIR}" if installed else ""
     if not _message_box("Odinstalować StudyFlow?\n\nUsunę skróty (menu Start, pulpit, skróty projektów) i wpis "
                         f"w Ustawienia → Aplikacje.{folder}\n\nTwoje projekty, nagrania, lekcje i ustawienia "

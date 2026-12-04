@@ -139,12 +139,12 @@ pl.ShowWhatsNew=Pokaż, co nowego w tej wersji
 en.ShowWhatsNew=Show what's new in this version
 pl.UninstTitle=Co jeszcze usunąć?
 en.UninstTitle=What else to remove?
-pl.UninstInfo=Usuwam program StudyFlow, jego skróty i wpis w Aplikacjach.%n%nTwoje projekty (foldery z nagraniami, transkrypcjami i lekcjami) zostają na dysku — nic z nich nie usuwam.
-en.UninstInfo=StudyFlow, its shortcuts and its Apps entry will be removed.%n%nYour projects (folders with recordings, transcripts and lessons) stay on disk — nothing in them is removed.
+pl.UninstInfo=Usuwam program StudyFlow, jego skróty i wpis w Aplikacjach.%n%nTwoje projekty (foldery z nagraniami, transkrypcjami i lekcjami) i kopie zapasowe zostają na dysku — nic z nich nie usuwam.
+en.UninstInfo=StudyFlow, its shortcuts and its Apps entry will be removed.%n%nYour projects (folders with recordings, transcripts and lessons) and backups stay on disk — nothing in them is removed.
 pl.UninstEngine=Usuń też rozpoznawanie mowy: silnik i modele (%1)
 en.UninstEngine=Also remove speech recognition: engine and models (%1)
-pl.UninstSettings=Usuń też ustawienia, listę projektów i kopie zapasowe (%1)
-en.UninstSettings=Also remove settings, the project list and backups (%1)
+pl.UninstSettings=Usuń też ustawienia i listę projektów (%1) — kopie zapasowe zostają
+en.UninstSettings=Also remove settings and the project list (%1) — backups are kept
 pl.UninstButton=Odinstaluj
 en.UninstButton=Uninstall
 
@@ -674,7 +674,7 @@ begin
     CbSettings.Top := Y;
     CbSettings.Width := Form.ClientWidth - ScaleX(32);
     CbSettings.Height := ScaleY(22);
-    CbSettings.Caption := FmtMessage(CustomMessage('UninstSettings'), [SizeText(DirSize(SettingsDir))]);
+    CbSettings.Caption := FmtMessage(CustomMessage('UninstSettings'), [SizeText(DirSize(SettingsDir) - DirSize(SettingsDir + '\kopie'))]);
     CbSettings.Enabled := DirExists(SettingsDir);
     Y := Y + ScaleY(40);
 
@@ -696,6 +696,29 @@ begin
   finally
     Form.Free();
   end;
+end;
+
+// ustawienia i lista projektów znikają, ale kopie zapasowe projektów (podfolder „kopie”) zostają zawsze
+procedure RemoveSettingsKeepBackups(Dir: String);
+var
+  F: TFindRec;
+  Path: String;
+begin
+  if FindFirst(AddBackslash(Dir) + '*', F) then
+  try
+    repeat
+      if (F.Name = '.') or (F.Name = '..') or (CompareText(F.Name, 'kopie') = 0) then
+        Continue;
+      Path := AddBackslash(Dir) + F.Name;
+      if F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+        DelTree(Path, True, True, True)
+      else
+        DeleteFile(Path);
+    until not FindNext(F);
+  finally
+    FindClose(F);
+  end;
+  RemoveDir(Dir);  // tylko gdy pusty (bez kopii)
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -733,6 +756,6 @@ begin
       DelTree(Local + '\python', True, True, True);
     RemoveDir(Local);
     if RemoveSettings then
-      DelTree(ExpandConstant('{userappdata}\StudyFlow'), True, True, True);
+      RemoveSettingsKeepBackups(ExpandConstant('{userappdata}\StudyFlow'));
   end;
 end;

@@ -282,8 +282,9 @@ class Store:
                     old_version = int(raw.get("version") or 1)
                     _deep_merge(data, raw)
                     data["version"] = old_version
-                    if old_version < DATA_VERSION:
-                        # kopia danych sprzed zmiany formatu — można do niej wrócić ręcznie
+                    if old_version != DATA_VERSION:
+                        # kopia danych sprzed zmiany formatu — można do niej wrócić ręcznie; także gdy plik
+                        # zapisała nowsza wersja StudyFlow, a otwiera go starsza (powrót do poprzedniej wersji)
                         keep = self.root / INTERNAL_DIR / f"studyflow.v{old_version}.json"
                         if not keep.exists():
                             keep.write_text(self.file.read_text(encoding="utf-8"), encoding="utf-8")
