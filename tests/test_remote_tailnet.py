@@ -101,11 +101,12 @@ def test_autostart_skips_when_session_already_running(env, monkeypatch):
 
 
 def test_lesson_prompt_only_via_explicit_request():
-    """Jedyne miejsce, które wysyła polecenie do Claude w tle, to endpoint „Zrób lekcje”."""
+    """Polecenia do Claude w tle wysyłają tylko: endpoint „Zrób lekcje” i auto-lekcje po kliknięciu „Komplet”
+    na zajęciach (automation.py — też świadoma decyzja użytkownika, można je wyłączyć w Ustawieniach)."""
     from pathlib import Path
     src = (Path(__file__).parent.parent / "studyflow").rglob("*.py")
     users = [p.name for p in src if "lesson_job(" in p.read_text(encoding="utf-8") and p.name != "claude_tools.py"]
-    assert users == ["app.py"]
+    assert sorted(users) == ["app.py", "automation.py"]
 
 
 # ---------------------------------------------------------------- serwer strony w tailnecie
@@ -175,7 +176,7 @@ def test_restart_takes_address_down_then_up(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(args, 0, out, "")
 
     monkeypatch.setattr(tailnet, "_ts", fake_ts)
-    monkeypatch.setattr(tailnet, "project_port", lambda pid: 8443)
+    monkeypatch.setattr(tailnet, "project_port", lambda pid, key="tailnet_port": 8443)
     try:
         st = tailnet.start(tmp_path, "p")
         assert st["active"] and st["url"] == "https://komp.tail.ts.net:8443/"
@@ -184,7 +185,7 @@ def test_restart_takes_address_down_then_up(tmp_path, monkeypatch):
         assert st["active"] and not st["busy"] and st["url"] == "https://komp.tail.ts.net:8443/"
         assert calls[0] == ("serve", "--https=8443", "off")
         assert calls[-1][:3] == ("serve", "--bg", "--https=8443")
-        new_local = tailnet._server.server_address[1]
+        new_local = tailnet.site._server.server_address[1]
         assert calls[-1][3] == f"http://127.0.0.1:{new_local}"
         assert b"Nauka" in urllib.request.urlopen(f"http://127.0.0.1:{new_local}/").read()
     finally:

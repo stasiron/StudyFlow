@@ -1,0 +1,274 @@
+/* StudyFlow — rozmowa z Claude w aplikacji (dymki). Serwer: studyflow/chat.py, zdarzenia na żywo przez SSE.
+   Ładowany przed panel.js: korzysta z jego pomocników (h, api, icon, btn…) dopiero przy wywołaniu. */
+"use strict";
+
+const CHAT = { id: null, es: null, msgs: [], state: "idle", sid: null, kind: null, title: "", els: null };
+const TOOL_LABEL = {
+  Read: ["Czyta", "doc"], Glob: ["Szuka plików", "folder"], Grep: ["Szuka w materiałach", "folder"],
+  Write: ["Zapisuje", "edit"], Edit: ["Poprawia", "edit"], MultiEdit: ["Poprawia", "edit"],
+  WebSearch: ["Szuka w internecie", "external"], WebFetch: ["Czyta stronę", "external"],
+};
+const CHAT_SUGGEST = ["Wytłumacz mi prosto ostatnie zajęcia", "Zrób mi krótki quiz z ostatniego tematu",
+  "Co może być na kolokwium?", "Pomóż mi zaplanować naukę na ten tydzień"];
+
+// ---------------------------------------------------------------- Markdown (bezpieczny: najpierw escape, potem znaczniki)
+const escHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function mdInline(t, base) {
+  const codes = [];
+  t = t.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  t = t.replace(/\$([^$\n]+)\$/g, (_, m) => `<span class="math">${m}</span>`);
+  t = t.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+    .replace(/(^|\W)_([^_\n]+)_(?=\W|$)/g, "$1<em>$2</em>");
+  t = t.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    const u = url.replace(/&amp;/g, "&");
+    if (/^https?:\/\//i.test(u)) return `<a href="${escHtml(u)}" target="_blank" rel="noopener">${label}</a>`;
+    if (/^[\w./-]+\.(html?|pdf|png|jpe?g|md)$/i.test(u) && !u.includes("..")) {
+      const path = (base + "/" + u.replace(/^\.\//, "")).split("/").map(encodeURIComponent).join("/");
+      return `<a href="#czytaj/${path}">${label}</a>`;
+    }
+    return label;
+  });
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
+}
+function md(src, base = "") {
+  const lines = escHtml(src || "").split(/\r?\n/);
+  const out = [];
+  let i = 0;
+  const para = [];
+  const flush = () => { if (para.length) { out.push(`<p>${para.map((l) => mdInline(l, base)).join("<br>")}</p>`); para.length = 0; } };
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) {
+      flush(); const code = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+      out.push(`<pre><code>${code.join("\n")}</code></pre>`); i++; continue;
+    }
+    if (/^\$\$/.test(l.trim())) {
+      flush(); const m = [l.trim().replace(/^\$\$/, "")]; i++;
+      if (!/\$\$\s*$/.test(l.trim().slice(2))) { while (i < lines.length && !/\$\$\s*$/.test(lines[i])) m.push(lines[i++]); m.push((lines[i++] || "").replace(/\$\$\s*$/, "")); }
+      out.push(`<div class="math block">${m.join("\n").replace(/\$\$\s*$/, "")}</div>`); continue;
+    }
+    const hm = /^(#{1,4})\s+(.*)$/.exec(l);
+    if (hm) { flush(); out.push(`<h${hm[1].length + 2}>${mdInline(hm[2], base)}</h${hm[1].length + 2}>`); i++; continue; }
+    if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {
+      flush(); const ordered = /^\s*\d/.test(l); const items = [];
+      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+        let item = lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, "");
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) item += " " + lines[i++].trim();
+        items.push(`<li>${mdInline(item, base)}</li>`);
+      }
+      out.push(ordered ? `<ol>${items.join("")}</ol>` : `<ul>${items.join("")}</ul>`); continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      flush(); const row = (x) => x.trim().replace(/^\||\|$/g, "").split("|").map((c) => mdInline(c.trim(), base));
+      const head = row(l); i += 2; const body = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) body.push(row(lines[i++]));
+      out.push(`<div class="tbl"><table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if (/^&gt;\s?/.test(l)) { flush(); const q = []; while (i < lines.length && /^&gt;\s?/.test(lines[i])) q.push(lines[i++].replace(/^&gt;\s?/, "")); out.push(`<blockquote>${q.map((x) => mdInline(x, base)).join("<br>")}</blockquote>`); continue; }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) { flush(); out.push("<hr>"); i++; continue; }
+    if (!l.trim()) { flush(); i++; continue; }
+    para.push(l); i++;
+  }
+  flush();
+  return out.join("");
+}
+
+// ---------------------------------------------------------------- widok
+function closeChatStream() {
+  if (CHAT.es) { CHAT.es.close(); CHAT.es = null; }
+}
+window.addEventListener("hashchange", () => {
+  if (CHAT.id && !location.hash.startsWith(`#rozmowa/${CHAT.sid}/${CHAT.kind}/${CHAT.id}`)) { closeChatStream(); CHAT.id = null; }
+});
+
+function viewChat(r) {
+  const [sid, kind, cid] = r.args;
+  const s = subj(sid);
+  if (!s || !kindsOf(sid).includes(kind)) return h("div", { class: "page" }, emptyBox("chat", "Nie ma takich zajęć.", btn("Wróć", () => go("#przedmioty"))));
+  closeChatStream();
+  Object.assign(CHAT, { id: cid || null, sid, kind, msgs: [], state: "idle", title: "" });
+
+  const titleEl = h("span", { class: "chat-t" }, cid ? "…" : "Nowa rozmowa");
+  const list = h("div", { class: "chat-inner" });
+  const scroll = h("div", { class: "chat-scroll" }, list);
+  const input = h("textarea", { rows: 1, placeholder: `Napisz do Claude o zajęciach „${kindName(sid, kind)}”…`, "aria-label": "Wiadomość" });
+  const sendBtn = h("button", { type: "button", class: "chat-send", title: "Wyślij (Enter)", "aria-label": "Wyślij" }, icon("send"));
+  const stopBtn = btn("Zatrzymaj", () => CHAT.id && api(`/api/chat/${CHAT.id}/stop`, "POST"), "ghost sm chat-stop", "x");
+  const status = h("div", { class: "chat-status" });
+  const compose = h("div", { class: "chat-compose" }, h("div", { class: "chat-box" }, input, sendBtn), h("div", { class: "chat-foot" }, status, stopBtn));
+  CHAT.els = { list, scroll, input, sendBtn, stopBtn, status, titleEl };
+
+  const autosize = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; };
+  input.addEventListener("input", autosize);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); } });
+  sendBtn.addEventListener("click", sendChat);
+
+  const menu = (e) => {
+    const items = [
+      ["phone", "Otwórz na telefonie (Remote Control)", "Stara rozmowa w oknie terminala — widoczna też w aplikacji Claude na telefonie.", () => { closeModal(); openTerminal(sid, kind); }],
+      CHAT.id ? ["trash", "Usuń tę rozmowę", "Zniknie z listy (trafi do kosza StudyFlow).", async () => {
+        closeModal();
+        if (!(await ask("Usunąć rozmowę?", "Rozmowa zniknie z listy. Plik trafi do kosza StudyFlow (.studyflow/kosz/czaty).", "Usuń", true))) return;
+        await api(`/api/chat/${CHAT.id}/delete`, "POST"); go(`#rozmowa/${sid}/${kind}`);
+      }] : null,
+    ].filter(Boolean);
+    modal(h("h2", {}, "Więcej"), h("div", { class: "stack" }, items.map(([ic, t, d, fn]) =>
+      h("button", { type: "button", class: "chat-menu-item", onclick: fn }, icon(ic), h("span", {}, h("b", {}, t), h("span", { class: "small muted" }, d))))));
+    e.stopPropagation();
+  };
+
+  const head = h("div", { class: "chat-head" },
+    iconBtn("back", "Wróć do przedmiotu", () => go(`#przedmiot/${sid}/${kind}`)),
+    h("div", { class: "badge", style: { background: s.color } }, s.name.charAt(0).toUpperCase()),
+    h("div", { class: "grow chat-title" }, h("b", {}, `${s.name} · ${kindName(sid, kind)}`), titleEl),
+    btn("Rozmowy", () => chatListDialog(sid, kind), "ghost sm", "chat"),
+    btn("Nowa", () => go(`#rozmowa/${sid}/${kind}`), "ghost sm", "plus", { title: "Nowa rozmowa" }),
+    iconBtn("sliders", "Więcej", menu));
+
+  const page = h("div", { class: "page wide" }, h("div", { class: "chat" }, head, scroll, compose));
+  if (cid) {
+    list.append(h("div", { class: "chat-loading" }, icon("loader", "spin"), "Wczytuję rozmowę…"));
+    openStream(cid);
+  } else {
+    renderEmpty();
+  }
+  updateChatState();
+  setTimeout(() => input.focus(), 50);
+  return page;
+}
+
+function renderEmpty() {
+  const { list } = CHAT.els;
+  list.replaceChildren(h("div", { class: "chat-empty" },
+    h("div", { class: "chat-hello" }, icon("sparkles")),
+    h("h2", {}, "O czym chcesz porozmawiać?"),
+    h("p", { class: "muted" }, "Claude zna nagrania i materiały z tych zajęć. Możesz pytać o trudne fragmenty, poprosić o quiz albo plan nauki."),
+    h("div", { class: "chat-chips" }, CHAT_SUGGEST.map((t) => h("button", { type: "button", class: "chip", onclick: () => { CHAT.els.input.value = t; sendChat(); } }, t)))));
+}
+
+function openStream(cid) {
+  closeChatStream();
+  const es = new EventSource(`/api/chat/${cid}/events`);
+  CHAT.es = es;
+  es.onmessage = (e) => {
+    if (CHAT.es !== es) return;
+    let ev; try { ev = JSON.parse(e.data); } catch { return; }
+    if (ev.type === "snapshot") {
+      CHAT.msgs = ev.chat.messages || []; CHAT.state = ev.chat.state; CHAT.title = ev.chat.title;
+      const { list } = CHAT.els; list.replaceChildren();
+      if (!CHAT.msgs.length) renderEmpty(); else for (const m of CHAT.msgs) list.append(msgEl(m));
+      updateChatState(); scrollChat(true);
+    } else if (ev.type === "msg") {
+      upsertMsg(ev.msg);
+    } else if (ev.type === "state") {
+      CHAT.state = ev.state; CHAT.title = ev.title || CHAT.title; updateChatState();
+    }
+  };
+  es.onerror = () => { if (CHAT.es === es && es.readyState === EventSource.CLOSED) { CHAT.es = null; setTimeout(() => CHAT.id === cid && openStream(cid), 2000); } };
+}
+
+function upsertMsg(m) {
+  const { list } = CHAT.els;
+  const near = nearBottom();
+  const i = CHAT.msgs.findIndex((x) => x.id === m.id);
+  if (i >= 0) CHAT.msgs[i] = m; else CHAT.msgs.push(m);
+  if (list.querySelector(".chat-empty")) list.replaceChildren();
+  const old = list.querySelector(`[data-mid="${m.id}"]`);
+  const el = msgEl(m);
+  if (old) old.replaceWith(el); else list.append(el);
+  updateChatState();
+  if (near || m.role === "user") scrollChat();
+}
+const nearBottom = () => { const s = CHAT.els.scroll; return s.scrollHeight - s.scrollTop - s.clientHeight < 140; };
+const scrollChat = (instant) => { const s = CHAT.els.scroll; requestAnimationFrame(() => s.scrollTo({ top: s.scrollHeight, behavior: instant ? "auto" : "smooth" })); };
+
+function toolTarget(p) {
+  const t = p.target || "";
+  if (p.name === "WebFetch") { try { return new URL(t).hostname; } catch { return t; } }
+  if (p.name === "WebSearch" || p.name === "Grep") return t ? `„${t}”` : "";
+  return t.split(/[\\/]/).filter(Boolean).pop() || "";
+}
+
+function msgEl(m) {
+  const base = `przedmioty/${CHAT.sid}/${CHAT.kind}`;
+  if (m.role === "user") return h("div", { class: "msg user", "data-mid": m.id }, h("div", { class: "bubble" }, m.text));
+  const body = h("div", { class: "msg-body" });
+  let tools = null;
+  for (const p of m.parts || []) {
+    if (p.type === "tool") {
+      const [label, ic] = TOOL_LABEL[p.name] || ["Pracuje", "sparkles"];
+      if (!tools) { tools = h("div", { class: "msg-tools" }); body.append(tools); }
+      tools.append(h("span", { class: "tool " + (p.status || ""), title: p.target || "" }, icon(p.status === "running" ? "loader" : ic, p.status === "running" ? "spin" : ""), label, toolTarget(p) ? h("b", {}, toolTarget(p)) : null));
+      continue;
+    }
+    tools = null;
+    if (p.type === "text") { if (p.text.trim()) { const d = h("div", { class: "md" }); d.innerHTML = md(p.text, base); body.append(d); } }
+    else if (p.type === "ask") body.append(askEl(p));
+  }
+  const live = !m.done && CHAT.state !== "idle";
+  const hasText = (m.parts || []).some((p) => p.type === "text" && p.text.trim());
+  if (live && !(m.parts || []).some((p) => p.type === "ask" && p.answer == null)) body.append(h("div", { class: "typing" + (hasText ? " small" : "") }, h("i"), h("i"), h("i")));
+  if (m.error) body.append(h("div", { class: "note warn small" }, icon("alert"), h("div", {}, m.error)));
+  if (m.note) body.append(h("div", { class: "msg-note" }, m.note));
+  return h("div", { class: "msg claude", "data-mid": m.id }, h("div", { class: "avatar" }, icon("sparkles")), body);
+}
+
+function askEl(p) {
+  const card = h("div", { class: "ask" + (p.answer != null ? " answered" : "") }, h("div", { class: "ask-q" }, icon("chat"), h("span", {}, p.question)));
+  if (p.answer != null) {
+    card.append(h("div", { class: "ask-a" }, p.cancelled ? h("span", { class: "muted" }, "Bez odpowiedzi") : [icon("check"), p.answer]));
+    return card;
+  }
+  const answer = (text) => { if (!text.trim()) return; card.classList.add("sending"); api(`/api/chat/${CHAT.id}/answer`, "POST", { ask: p.ask_id, answer: text }).catch(() => card.classList.remove("sending")); };
+  const picked = new Set();
+  const opts = h("div", { class: "ask-opts" }, (p.options || []).map((o) => {
+    const b = h("button", { type: "button", class: "chip" }, o);
+    b.addEventListener("click", () => {
+      if (!p.multi) return answer(o);
+      picked.has(o) ? picked.delete(o) : picked.add(o); b.classList.toggle("on");
+    });
+    return b;
+  }));
+  const own = h("input", { placeholder: "Inna odpowiedź…", "aria-label": "Własna odpowiedź" });
+  own.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); answer(p.multi && picked.size ? [...picked, own.value].filter(Boolean).join(", ") : own.value); } });
+  const ok = btn(p.multi ? "Odpowiedz" : "Wyślij", () => answer(p.multi ? [...picked, own.value.trim()].filter(Boolean).join(", ") : own.value), "primary sm");
+  card.append(opts, h("div", { class: "ask-own" }, own, ok));
+  return card;
+}
+
+function updateChatState() {
+  const e = CHAT.els; if (!e) return;
+  const busy = CHAT.state === "thinking", asking = CHAT.state === "asking";
+  e.titleEl.textContent = CHAT.title || (CHAT.id ? "Nowa rozmowa" : "Nowa rozmowa");
+  e.sendBtn.disabled = busy;
+  e.stopBtn.hidden = !(busy || asking);
+  e.status.textContent = busy ? "Claude pisze…" : asking ? "Claude czeka na Twoją odpowiedź — kliknij albo napisz poniżej" : "Enter — wyślij · Shift+Enter — nowa linia";
+  e.input.placeholder = asking ? "Twoja odpowiedź…" : `Napisz do Claude o zajęciach „${kindName(CHAT.sid, CHAT.kind)}”…`;
+}
+
+async function sendChat() {
+  const e = CHAT.els; const text = e.input.value.trim();
+  if (!text || CHAT.state === "thinking") return;
+  e.input.value = ""; e.input.style.height = "auto";
+  try {
+    if (!CHAT.id) {
+      const c = await api("/api/chat", "POST", { subject: CHAT.sid, kind: CHAT.kind });
+      await api(`/api/chat/${c.id}/send`, "POST", { text });
+      go(`#rozmowa/${CHAT.sid}/${CHAT.kind}/${c.id}`);
+      return;
+    }
+    await api(`/api/chat/${CHAT.id}/send`, "POST", { text });
+  } catch (err) { e.input.value = text; }
+}
+
+async function chatListDialog(sid, kind) {
+  const r = await api(`/api/chat?subject=${encodeURIComponent(sid)}&kind=${encodeURIComponent(kind)}`);
+  const rows = r.chats.map((c) => h("button", { type: "button", class: "chat-row" + (c.id === CHAT.id ? " on" : ""), onclick: () => { closeModal(); go(`#rozmowa/${sid}/${kind}/${c.id}`); } },
+    icon(c.state !== "idle" ? "loader" : "chat", c.state !== "idle" ? "spin" : ""),
+    h("span", { class: "grow" }, h("b", {}, c.title), h("span", { class: "small muted" }, `${fmtTs(c.updated)} · ${plural(c.count, "wiadomość", "wiadomości", "wiadomości")}`))));
+  modal(h("h2", {}, `Rozmowy · ${subjName(sid)} · ${kindName(sid, kind)}`),
+    rows.length ? h("div", { class: "chat-list" }, rows) : emptyBox("chat", "Jeszcze nie ma rozmów."),
+    acts(btn("Zamknij", closeModal, "ghost"), btn("Nowa rozmowa", () => { closeModal(); go(`#rozmowa/${sid}/${kind}`); }, "primary", "plus")));
+}

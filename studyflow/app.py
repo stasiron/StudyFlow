@@ -1,8 +1,11 @@
 """Serwer panelu StudyFlow (FastAPI)."""
 from __future__ import annotations
 
+import io
+import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,13 +16,13 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import (__version__, backup, claude_tools, engine, holidays, importer, jobs, materials, schedule, site, tailnet,
-               workspace)
+from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, lan, materials, publish, schedule,
+               site, study_time, tailnet, updates, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
                     TERMINOLOGY, default_forms, get_store, new_id, next_semester_code, normalize_semester_code,
@@ -35,10 +38,12 @@ def _startup():
     workspace.ensure_root(store)
     site.rebuild(store)
     jobs.start_workers()
+    automation.on_startup()
     importer.watcher.start()
     site.lesson_watcher.start()
     threading.Thread(target=engine.refresh_status, daemon=True).start()
     threading.Thread(target=_autostart, args=(store,), name="autostart", daemon=True).start()
+    updates.background()
 
 
 def _autostart(store):
@@ -46,8 +51,10 @@ def _autostart(store):
     Żadna z nich nie wysyła poleceń do Claude — tokeny zużywa dopiero Twoja wiadomość albo „Zrób lekcje”."""
     st = store.settings
     proj = active_project()
+    if st.get("tailnet_panel") and proj:
+        tailnet.panel.start(store.root, proj["id"])
     if st.get("tailnet_site") and proj:
-        tailnet.start(store.root, proj["id"])
+        tailnet.site.start(store.root, proj["id"])
     if st.get("autostart_chat"):
         try:
             claude_tools.autostart(st["autostart_chat"])
@@ -85,7 +92,10 @@ async def lifespan(_app: FastAPI):
     jobs.on_change(lambda: schedule_rebuild(2.0))
     yield
     importer.watcher.stop()
-    tailnet.stop()
+    chat.stop_all()
+    for share in tailnet.SHARES.values():
+        share.stop()
+    lan.site.stop()
 
 
 app = FastAPI(title="StudyFlow", version=__version__, lifespan=lifespan)
@@ -129,7 +139,11 @@ app.mount("/nauka", DataStatic(), name="nauka")
 
 @app.get("/", response_class=HTMLResponse)
 def panel():
-    return FileResponse(PACKAGE_DIR / "templates" / "panel.html")
+    # ?v=<wersja> przy skryptach i stylach: po aktualizacji okno nie miesza starego panel.js (z pamięci podręcznej)
+    # z nowymi plikami
+    html = (PACKAGE_DIR / "templates" / "panel.html").read_text(encoding="utf-8")
+    html = re.sub(r'(/static/[\w.-]+\.(?:js|css))"', lambda m: f'{m.group(1)}?v={__version__}"', html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 # ------------------------------------------------------------------ stan
@@ -149,6 +163,7 @@ def state() -> dict[str, Any]:
         "receive": importer.watcher.receive_status(),
         "today": today.isoformat(),
         "today_classes": schedule.classes_on(today, data),
+        "next_classes": _next_classes(data, today),
         "holidays": _holidays_for(data, today) if data["settings"].get("polish_holidays", True) else [],
         "event_kinds": EVENT_KINDS,
         "langs": LANGS,
@@ -156,9 +171,24 @@ def state() -> dict[str, Any]:
         "palette": PALETTE,
         "drop_folder": str(store.root / "_wrzuc_nagrania"),
         "receive_folder": str(store.receive_folder()),
-        "tailnet": tailnet.state(),
+        "tailnet": tailnet.site.state(),
+        "tailnet_panel": tailnet.panel.state(),
+        "lan": lan.site.state(),
+        "winstart": _winstart_state(),
+        "site_repo": publish.saved_remote(store),
         "session_name": claude_tools.session_name(),
+        "update": updates.status(),
     }
+
+
+def _next_classes(data: dict, today: date) -> dict | None:
+    """Najbliższy kolejny dzień z zajęciami (Dziś → „gdy dziś już nic nie zostało”); szukamy do 2 tygodni naprzód."""
+    for i in range(1, 15):
+        d = today + timedelta(days=i)
+        classes = schedule.classes_on(d, data)
+        if classes:
+            return {"date": d.isoformat(), "classes": classes}
+    return None
 
 
 def _holidays_for(data: dict, today: date) -> list[dict]:
@@ -608,7 +638,8 @@ def save_settings(item: dict = Body(...)):
         st = d["settings"]
         for k in ("study_language", "terminology", "class_language", "auto_transcribe", "receive_folder",
                   "receive_minutes", "keep_originals", "match_tolerance_min", "polish_holidays",
-                  "backup_recordings", "tailnet_site"):
+                  "backup_recordings", "tailnet_site", "tailnet_panel", "site_repo", "auto_lessons", "notifications",
+                  "keep_in_tray"):
             if k in item:
                 st[k] = item[k]
         if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
@@ -735,12 +766,21 @@ def delete_recording(rid: str):
 
 # ------------------------------------------------------------------ zadania
 
+@app.get("/api/jobs/history")
+def job_history(limit: int = 200):
+    """Zakończone zadania tego projektu (także sprzed restartu) — co, kiedy i ile trwało."""
+    return {"jobs": jobs.read_history(get_store().root, max(1, min(limit, 2000)))}
+
+
 @app.get("/api/jobs/{jid}")
 def job_detail(jid: str):
     job = jobs.get_job(jid)
-    if not job:
-        raise HTTPException(404)
-    return job.to_dict(with_lines=True)
+    if job:
+        return job.to_dict(with_lines=True)
+    for rec in jobs.read_history(get_store().root, 2000):  # zadanie sprzed restartu: bez logu, z czasami
+        if rec.get("id") == jid:
+            return {**rec, "stage": rec.get("error") or "", "lines": [], "progress": 1.0}
+    raise HTTPException(404)
 
 
 @app.post("/api/jobs/{jid}/cancel")
@@ -798,29 +838,272 @@ def claude_chat():
         raise HTTPException(400, str(e)) from None
 
 
-# ------------------------------------------------------------------ strona nauki w Tailscale
+# ------------------------------------------------------------------ strony w Tailscale: strona nauki i panel sterowania
+TAILNET_SETTING = {"site": "tailnet_site", "panel": "tailnet_panel"}
 
-@app.post("/api/tailnet/start")
-def tailnet_start():
+
+def _share(item: dict | None):
+    which = (item or {}).get("which") or "site"
+    if which not in tailnet.SHARES:
+        raise HTTPException(400, "Nieznana strona")
+    return tailnet.SHARES[which]
+
+
+def _project_id() -> str:
     proj = active_project()
     if not proj:
         raise HTTPException(400, "Najpierw otwórz projekt")
-    tailnet.start_async(get_store().root, proj["id"])
-    return tailnet.state()
+    return proj["id"]
+
+
+@app.post("/api/tailnet/start")
+def tailnet_start(item: dict = Body(default={})):
+    share = _share(item)
+    share.start_async(get_store().root, _project_id())
+    return share.state()
 
 
 @app.post("/api/tailnet/restart")
-def tailnet_restart():
-    proj = active_project()
-    if not proj:
-        raise HTTPException(400, "Najpierw otwórz projekt")
-    tailnet.restart_async(get_store().root, proj["id"])
-    return tailnet.state()
+def tailnet_restart(item: dict = Body(default={})):
+    share = _share(item)
+    share.restart_async(get_store().root, _project_id())
+    return share.state()
 
 
 @app.post("/api/tailnet/stop")
-def tailnet_stop():
-    return tailnet.stop()
+def tailnet_stop(item: dict = Body(default={})):
+    return _share(item).stop()
+
+
+@app.post("/api/tailnet/toggle")
+def tailnet_toggle(item: dict = Body(...)):
+    """Przełącznik na pasku bocznym: zapisuje wybór (włącza się sam przy każdym starcie) i od razu włącza/wyłącza."""
+    share, on = _share(item), bool(item.get("on"))
+    store = get_store()
+    pid = _project_id()
+    store.update(lambda d: d["settings"].__setitem__(TAILNET_SETTING[share.key], on))
+    if on:
+        share.start_async(store.root, pid)
+    else:
+        share.stop()
+    return share.state()
+
+
+# ------------------------------------------------------------------ strona nauki w sieci lokalnej (lan.py)
+@app.post("/api/lan/toggle")
+def lan_toggle(item: dict = Body(...)):
+    """Nie zapisujemy wyboru: strona w sieci lokalnej działa tylko do zamknięcia okna i nie włącza się sama.
+    W sieci publicznej włącza się tylko z {"allow_public": true} — po potwierdzeniu w panelu („Czy na pewno?”)."""
+    if item.get("on"):
+        lan.site.start_async(get_store().root, _project_id(), allow_public=bool(item.get("allow_public")))
+    else:
+        lan.site.stop()
+    return lan.site.state()
+
+
+@app.post("/api/lan/renew")
+def lan_renew():
+    """Nowy klucz (i link): stare kody QR, zakładki i ciasteczka na telefonach przestają działać.
+    Zgoda na sieć publiczną zostaje, jeśli strona już w niej działa."""
+    allow = lan.site.state().get("network") == "Public" and lan.site.state().get("active")
+    lan.site.start_async(get_store().root, _project_id(), new_token=True, allow_public=bool(allow))
+    return lan.site.state()
+
+
+@app.get("/api/qr")
+def qr_code(which: str = "site"):
+    """Kod QR (SVG) z aktualnym adresem jednej z trzech stron — tylko tych, nie dowolnego tekstu."""
+    import segno  # noqa: PLC0415
+    states = {"site": tailnet.site.state, "panel": tailnet.panel.state, "local": lan.site.state}
+    if which not in states:
+        raise HTTPException(400, "Nieznana strona")
+    url = states[which]().get("url")
+    if not url:
+        raise HTTPException(404, "Strona jest wyłączona")
+    buf = io.BytesIO()
+    segno.make(url, error="m").save(buf, kind="svg", scale=6, border=2, dark="#000", light="#fff", xmldecl=False,
+                                    svgclass=None, lineclass=None)
+    return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------------ aktualizacje i licencje (Ustawienia → O programie)
+
+@app.get("/api/update")
+def update_status():
+    return updates.status()
+
+
+@app.post("/api/update")
+def update_action(item: dict = Body(default={})):
+    """{"action": "check"} — zapytaj GitHuba teraz; {"action": "install"} — pobierz i uruchom instalator;
+    {"auto": true/false} — codzienne sprawdzanie."""
+    if "auto" in item:
+        updates.set_auto(bool(item["auto"]))
+    action = item.get("action")
+    if action == "check":
+        return updates.check(force=True)
+    if action == "install":
+        try:
+            return updates.install()
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+    return updates.status()
+
+
+LICENSE_FILES = {"license": ("LICENSE", "LICENSE.txt"), "notices": ("THIRD_PARTY_NOTICES.md",)}
+
+
+@app.get("/api/licenses/{which}")
+def license_text(which: str):
+    """Licencja StudyFlow i informacje o cudzych częściach — z folderu aplikacji (działa bez internetu)."""
+    for name in LICENSE_FILES.get(which, ()):
+        f = winapp.APP_DIR / name
+        if f.is_file():
+            return {"name": name, "text": f.read_text(encoding="utf-8", errors="replace")}
+    raise HTTPException(404, "Brak pliku")
+
+
+# ------------------------------------------------------------------ uruchamianie po zalogowaniu do Windows
+def _winstart_state() -> dict:
+    if not winapp.IS_WINDOWS:
+        return {"available": False, "on": False, "project": None}
+    try:
+        pid = winapp.autostart_project()
+    except OSError:
+        pid = None
+    proj = active_project()
+    return {"available": True, "on": bool(proj) and pid == proj["id"], "project": pid}
+
+
+@app.post("/api/winstart")
+def set_winstart(item: dict = Body(...)):
+    if not winapp.IS_WINDOWS:
+        raise HTTPException(400, "Dostępne tylko w Windows")
+    pid = _project_id()
+    try:
+        winapp.set_autostart(pid if item.get("on") else None)
+    except OSError as e:
+        raise HTTPException(500, f"Nie udało się zapisać skrótu w Autostarcie: {e}") from None
+    return _winstart_state()
+
+
+@app.post("/api/class/{sid}/{kind}/complete")
+def class_complete(sid: str, kind: str, item: dict = Body(...)):
+    """„Komplet”: wszystko z tych zajęć jest w StudyFlow → lekcja robi się sama (gdy włączone auto-lekcje)."""
+    try:
+        if item.get("undo"):
+            return {"ok": automation.unmark(sid, kind, item.get("date", ""))}
+        return {"ok": True, "mark": automation.mark_complete(sid, kind, item.get("date", ""))}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+# ------------------------------------------------------------------ rozmowa z Claude w aplikacji (chat.py)
+
+def _chat(cid: str, request: Request | None = None) -> chat.Chat:
+    if request is not None and request.url.port:
+        chat.server_port = request.url.port
+    c = chat.get(cid)
+    if not c:
+        raise HTTPException(404, "Nie ma takiej rozmowy")
+    return c
+
+
+@app.get("/api/chat")
+def chat_list(request: Request, subject: str = "", kind: str = ""):
+    chat.server_port = request.url.port or chat.server_port
+    return {"chats": chat.list_chats(subject or None, kind or None)}
+
+
+@app.post("/api/chat")
+def chat_new(request: Request, item: dict = Body(...)):
+    chat.server_port = request.url.port or chat.server_port
+    try:
+        c = chat.create(item.get("subject", ""), item.get("kind", ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return chat.snapshot(c)
+
+
+@app.get("/api/chat/{cid}")
+def chat_get(cid: str, request: Request):
+    return chat.snapshot(_chat(cid, request))
+
+
+@app.post("/api/chat/{cid}/send")
+def chat_send(cid: str, request: Request, item: dict = Body(...)):
+    c = _chat(cid, request)
+    try:
+        c.send(str(item.get("text") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/answer")
+def chat_answer(cid: str, request: Request, item: dict = Body(...)):
+    c = _chat(cid, request)
+    try:
+        c.answer(str(item.get("ask") or ""), str(item.get("answer") or ""))
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/stop")
+def chat_stop(cid: str, request: Request):
+    _chat(cid, request).stop()
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/delete")
+def chat_delete(cid: str):
+    if not chat.delete(cid):
+        raise HTTPException(404, "Nie ma takiej rozmowy")
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/ask")
+def chat_ask(cid: str, request: Request, item: dict = Body(...)):
+    """Mostek MCP (chat_mcp.py): Claude pyta ucznia. Tylko z tokenem tej rozmowy."""
+    c = _chat(cid)
+    if not chat.check_token(c, request.headers.get("X-StudyFlow-Token")):
+        raise HTTPException(403)
+    opts = [str(o) for o in (item.get("options") or []) if str(o).strip()]
+    return {"ask": c.ask(str(item.get("question") or "").strip() or "Pytanie", opts, bool(item.get("multi")))}
+
+
+@app.post("/api/chat/{cid}/ask/{aid}/wait")
+def chat_ask_wait(cid: str, aid: str, request: Request):
+    c = _chat(cid)
+    if not chat.check_token(c, request.headers.get("X-StudyFlow-Token")):
+        raise HTTPException(403)
+    return c.wait_answer(aid)
+
+
+@app.get("/api/chat/{cid}/events")
+def chat_events(cid: str, request: Request):
+    """Strumień zdarzeń rozmowy (Server-Sent Events): najpierw cały stan, potem zmiany na bieżąco."""
+    c = _chat(cid, request)
+    q = chat.subscribe(c)
+
+    def gen():
+        try:
+            yield f"data: {json.dumps({'type': 'snapshot', 'chat': chat.snapshot(c)}, ensure_ascii=False)}\n\n"
+            while True:
+                try:
+                    ev = q.get(timeout=15)
+                except Exception:  # noqa: BLE001 — queue.Empty: podtrzymanie połączenia
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        finally:
+            chat.unsubscribe(c, q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/claude/lesson")
@@ -864,6 +1147,39 @@ def rebuild_site():
     return {"ok": True}
 
 
+_publish_lock = threading.Lock()
+
+
+@app.post("/api/site/export")
+def export_site():
+    """„Eksportuj układ stron”: czysta strona (bez nagrań, transkrypcji, materiałów) jako ZIP w Pobranych."""
+    proj = active_project()
+    with _publish_lock:
+        out = publish.export_zip(get_store(), proj["id"] if proj else "nauka")
+    if sys.platform == "win32":  # pokaż plik w Eksploratorze
+        subprocess.Popen(["explorer", "/select,", out["path"]])
+    return out
+
+
+@app.post("/api/site/publish")
+def publish_site(item: dict = Body(default={})):
+    """„Zaktualizuj układ stron”: to samo do repozytorium strony, potem commit i push na GitHub."""
+    store = get_store()
+    repo = publish.normalize_repo(item.get("repo") or publish.saved_remote(store))
+    if not repo:
+        raise HTTPException(400, "Podaj adres repozytorium GitHub")
+    if repo != store.settings.get("site_repo"):
+        store.update(lambda d: d["settings"].__setitem__("site_repo", repo))
+    if not _publish_lock.acquire(blocking=False):
+        raise HTTPException(409, "Strona już się aktualizuje")
+    try:
+        return publish.update_repo(store, repo)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from None
+    finally:
+        _publish_lock.release()
+
+
 @app.post("/api/open-folder")
 def open_folder(item: dict = Body(default={})):
     store = get_store()
@@ -880,6 +1196,7 @@ def open_folder(item: dict = Body(default={})):
         target = backup.folder()
     elif item.get("which") == "materials" and store.has_form(item.get("subject", ""), item.get("kind", "")):
         target = workspace.ensure_class(store, item["subject"], item["kind"]) / materials.MATERIALS_DIR
+        target = materials.resolve_dir(target, item.get("dir") or "") or target  # otwarty folder w materiałach
     target.mkdir(parents=True, exist_ok=True)
     _system_open(target)
     return {"ok": True, "path": str(target)}
@@ -905,12 +1222,92 @@ def _materials_dir(sid: str, kind: str) -> Path:
 
 
 @app.post("/api/class/{sid}/{kind}/materials")
-async def materials_upload(sid: str, kind: str, files: list[UploadFile] = File(...)):
+async def materials_upload(sid: str, kind: str, files: list[UploadFile] = File(...), dir: str = Form(""),  # noqa: A002
+                           mtimes: str = Form("")):
+    """mtimes: JSON — daty modyfikacji plików z dysku użytkownika (ms, jak File.lastModified), w kolejności plików."""
     base = _materials_dir(sid, kind)
     workspace.ensure_class(get_store(), sid, kind)
-    saved = [materials.save(base, f.filename or "material", f.file).name for f in files]
+    try:
+        times = [float(x) / 1000 if x else None for x in json.loads(mtimes)] if mtimes else []
+    except (ValueError, TypeError):
+        times = []
+    try:
+        saved = [materials.save(base, f.filename or "material", f.file, dir, times[i] if i < len(times) else None).name
+                 for i, f in enumerate(files)]
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
     schedule_rebuild()
     return {"saved": saved}
+
+
+def _materials_op(fn, *args):
+    try:
+        out = fn(*args)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except OSError as e:  # np. plik otwarty w innym programie
+        raise HTTPException(409, f"Nie udało się: {e.strerror or e}") from None
+    schedule_rebuild()
+    return {"name": out}
+
+
+@app.post("/api/class/{sid}/{kind}/materials/folder")
+def materials_folder(sid: str, kind: str, item: dict = Body(...)):
+    """Nowy folder w materiałach (np. „Wejściówki”, „Protokoły”)."""
+    base = _materials_dir(sid, kind)
+    workspace.ensure_class(get_store(), sid, kind)
+    return _materials_op(materials.make_folder, base, item.get("parent", ""), item.get("name", ""))
+
+
+def _retarget(base: Path, old_name: str, new_name: str | None):
+    """Ręczne daty materiałów idą za plikiem (przeniesienie, zmiana nazwy) albo znikają (usunięcie)."""
+    store = get_store()
+    old = store.rel(base / old_name)
+    new = store.rel(base / new_name) if new_name is not None else None
+    if old != new:
+        store.update(lambda d: materials.retarget_dates(d, old, new))
+
+
+@app.post("/api/class/{sid}/{kind}/materials/move")
+def materials_move(sid: str, kind: str, item: dict = Body(...)):
+    base = _materials_dir(sid, kind)
+    out = _materials_op(materials.move, base, item.get("name", ""), item.get("to", ""))
+    _retarget(base, item.get("name", ""), out["name"])
+    return out
+
+
+@app.post("/api/class/{sid}/{kind}/materials/rename")
+def materials_rename(sid: str, kind: str, item: dict = Body(...)):
+    base = _materials_dir(sid, kind)
+    out = _materials_op(materials.rename, base, item.get("name", ""), item.get("new", ""))
+    _retarget(base, item.get("name", ""), out["name"])
+    return out
+
+
+@app.post("/api/class/{sid}/{kind}/materials/assign")
+def materials_assign(sid: str, kind: str, item: dict = Body(...)):
+    """Ręczne przypisanie materiału do dnia zajęć (date: "YYYY-MM-DD"; null = automatycznie)."""
+    base = _materials_dir(sid, kind)
+    p = materials.resolve(base, item.get("name", ""))
+    if not p:
+        raise HTTPException(404, "Nie ma takiego pliku")
+    day = item.get("date") or None
+    if day:
+        try:
+            day = date.fromisoformat(day).isoformat()
+        except ValueError:
+            raise HTTPException(400, "Nieprawidłowa data") from None
+    key = get_store().rel(p)
+
+    def fn(d):
+        md = d.setdefault("material_dates", {})
+        if day:
+            md[key] = day
+        else:
+            md.pop(key, None)
+
+    get_store().update(fn)
+    return {"ok": True, "date": day}
 
 
 @app.post("/api/class/{sid}/{kind}/materials/open")
@@ -928,8 +1325,10 @@ def materials_open(sid: str, kind: str, item: dict = Body(...)):
 
 @app.post("/api/class/{sid}/{kind}/materials/delete")
 def materials_delete(sid: str, kind: str, item: dict = Body(...)):
-    if not materials.delete(get_store(), _materials_dir(sid, kind), item.get("name", "")):
-        raise HTTPException(404, "Nie ma takiego pliku")
+    base = _materials_dir(sid, kind)
+    if not materials.delete(get_store(), base, item.get("name", "")):
+        raise HTTPException(404, "Nie ma takiego pliku ani folderu")
+    _retarget(base, item.get("name", ""), None)
     schedule_rebuild()
     return {"ok": True}
 
@@ -953,6 +1352,8 @@ def class_info(sid: str, kind: str):
     data = store.snapshot()
     info = site.class_data(store, data, sid, kind)
     base = f"{SUBJECTS_DIR}/{sid}/{kind}"
+    mats = materials.list_materials(store, sid, kind)
+    sessions = materials.annotate(mats, data, sid, kind)
 
     def page(p: dict, folder: str) -> dict:
         return {"title": p["title"], "file": p["file"], "date": p["source_date"], "path": f"{base}/{folder}/{p['file']}"}
@@ -974,7 +1375,9 @@ def class_info(sid: str, kind: str):
         "has_mission": info["has_mission"],
         "course": _course_api(info["course"], base),
         "toc": f"{base}/{info['toc']}" if info["toc"] else None,
-        "materials": materials.list_materials(store, sid, kind),
+        "materials": mats,
+        "material_sessions": sessions,
+        "material_folders": materials.list_folders(materials.folder(store, sid, kind)),
         "page":f"{base}/index.html" if (store.class_dir(sid, kind) / "index.html").exists() else None,
     }
 
@@ -1018,12 +1421,55 @@ def open_launcher():
 window_hooks: dict[str, Any] = {}
 
 
+@app.post("/api/window/site")
+def window_site(item: dict = Body(default={})):
+    """Strona nauki w osobnym oknie StudyFlow (w trybie przeglądarki — panel otwiera nową kartę)."""
+    path = study_time.clean_path(item.get("path") or "index.html") or "index.html"
+    fn = window_hooks.get("open_site")
+    if fn:
+        fn(path)
+    return {"ok": bool(fn), "url": "/nauka/" + path}
+
+
+@app.post("/api/study-time")
+async def study_time_beat(request: Request):
+    """Aktywny czas na stronie nauki (czas.js wysyła navigator.sendBeacon — dowolny Content-Type)."""
+    try:
+        item = json.loads((await request.body()) or b"{}")
+    except ValueError:
+        raise HTTPException(400) from None
+    if not isinstance(item, dict):
+        raise HTTPException(400)
+    return {"ok": study_time.add(get_store().root, item.get("path", ""), item.get("seconds", 0))}
+
+
+@app.get("/api/study-time/summary")
+def study_time_summary(days: int = 14):
+    return study_time.summary(get_store(), max(7, min(days, 90)))
+
+
+@app.post("/api/app/quit")
+def app_quit(request: Request):
+    """Zamknięcie okna projektu na prośbę instalatora / aktualizacji (`python -m studyflow --quit`).
+    Wymaga nagłówka, którego strona z innej witryny nie może wysłać bez zgody CORS."""
+    if request.headers.get("X-StudyFlow-Quit") != "1":
+        raise HTTPException(403)
+    fn = window_hooks.get("quit")
+    if fn:
+        threading.Thread(target=fn, name="quit", daemon=True).start()
+    return {"ok": bool(fn)}
+
+
 @app.post("/api/window/focus")
-def window_focus():
-    """Druga próba uruchomienia aplikacji pokazuje istniejące okno."""
+def window_focus(item: dict = Body(default={})):
+    """Druga próba uruchomienia aplikacji (albo klik w powiadomienie) pokazuje istniejące okno."""
     fn = window_hooks.get("focus")
     if fn:
-        fn()
+        view = str((item or {}).get("view") or "")
+        if view:
+            fn(view)
+        else:
+            fn()
     return {"ok": bool(fn)}
 
 

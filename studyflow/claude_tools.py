@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from pathlib import Path
 from . import jobs, materials
 from .media import NO_WINDOW
 from .config import active_project
-from .store import LANGS, TERMINOLOGY, get_store
+from .store import LANGS, PL_ONLY_RULE, TERMINOLOGY, get_store
 from .site import COURSE_FILE
 from .workspace import ensure_class, skill_text
 
@@ -122,6 +123,23 @@ def open_terminal(subject_id: str, kind: str) -> dict:
     return {"ok": True, "cwd": str(folder), "name": title}
 
 
+def subject_title(subject_id: str) -> str:
+    subj = get_store().subject(subject_id) or {"name": subject_id}
+    return f"{subj['name']} - cały przedmiot"  # zwykły myślnik: bezpieczny w cmd.exe
+
+
+def open_subject_terminal(subject_id: str) -> dict:
+    """Rozmowa z Remote Control w folderze przedmiotu (wszystkie formy zajęć naraz) — z panelu sterowania."""
+    store = get_store()
+    if not store.subject(subject_id):
+        raise RuntimeError("Nie ma takiego przedmiotu")
+    folder = store.subject_dir(subject_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    title = subject_title(subject_id)
+    _open_console(folder, title, ["--remote-control", title])
+    return {"ok": True, "cwd": str(folder), "name": title}
+
+
 def session_name() -> str:
     """Nazwa rozmowy/serwera Remote Control tego projektu (widoczna w aplikacji Claude na telefonie)."""
     proj = active_project()
@@ -166,12 +184,27 @@ def _process_cmdlines() -> list[str]:
     return r.stdout.splitlines()
 
 
+def _runs(cmdline: str, name: str) -> bool:
+    """Czy w poleceniu jest rozmowa/serwer Remote Control dokładnie o tej nazwie
+    („Fizyka - cały przedmiot” nie pasuje do „Fizyka - cały przedmiot 2”)."""
+    if "remote-control" not in cmdline:
+        return False
+    n = re.escape(name)
+    return re.search(rf'(?:--remote-control|--name)\s+(?:"{n}"|{n}(?=\s|$))', cmdline) is not None
+
+
+def running_sessions(names: list[str]) -> set[str]:
+    """Które z podanych rozmów Remote Control już działają — jedno odczytanie listy procesów dla wszystkich."""
+    try:
+        lines = _process_cmdlines()
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {n for n in names if any(_runs(c, n) for c in lines)}
+
+
 def remote_running(name: str) -> bool:
     """Czy rozmowa/serwer Remote Control o tej nazwie już działa (np. z poprzedniego otwarcia aplikacji)."""
-    try:
-        return any("remote-control" in c and name in c for c in _process_cmdlines())
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    return bool(running_sessions([name]))
 
 
 def autostart(mode: str) -> dict | None:
@@ -243,9 +276,11 @@ def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str
         f"Przestrzeń nauki (pracuj tylko w niej): {folder}\n"
         f"Transkrypcje:\n{tlist}\n\n"
         f"Materiały wrzucone przez studenta (folder materialy/, najnowsze pierwsze) — przejrzyj je i wykorzystaj "
-        f"te, które dotyczą opracowywanych zajęć:\n{mlist}\n\n"
+        f"te, które dotyczą opracowywanych zajęć. Podfoldery to podział studenta (np. „Wejściówki”, „Protokoły”): "
+        f"nazwa folderu mówi, do czego służy materiał:\n{mlist}\n\n"
         f"Ustawienia: język zajęć — {LANGS[lang['class_language']]}; język nauki (lekcji) — "
         f"{LANGS[lang['study_language']]}; terminologia — {TERMINOLOGY[lang['terminology']]}.\n"
+        f"{PL_ONLY_RULE + chr(10) if lang['terminology'] == 'pl-only' else ''}"
         f"Słowniczek / słowa kluczowe przedmiotu podane przez studenta:\n{glossary}\n\n"
         "Pracujesz bez rozmowy z użytkownikiem (tryb w tle): nie zadawaj pytań — jeśli MISSION.md jest pusty, "
         "zapisz roboczą misję wynikającą z przedmiotu i zaznacz w NOTES.md, że użytkownik ma ją potwierdzić. "
@@ -255,7 +290,7 @@ def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str
 
 
 def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = "",
-               next_n: str | None = None, feedback: str = "") -> jobs.Job:
+               next_n: str | None = None, feedback: str = "", meta: dict | None = None) -> jobs.Job:
     from . import site  # noqa: PLC0415
 
     exe = claude_exe()
@@ -267,7 +302,7 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
     what = {"plan": "Plan kursu i lekcja 1", "extend": "Nowe zajęcia w planie", "next": f"Lekcja {next_n}"}[mode]
     title = f"{what}: " + class_title(subject_id, kind)
     job = jobs._register(jobs.Job("lesson", title, {"subject": subject_id, "kind": kind, "mode": mode,
-                                                     "transcripts": transcripts}))
+                                                     "transcripts": transcripts, **(meta or {})}))
     task = lesson_prompt(subject_id, kind, transcripts, extra, next_n, feedback)
     prompt = f"{task}\n---\nInstrukcje tworzenia lekcji (stosuj je):\n\n{skill_text()}\n"
 
@@ -278,7 +313,7 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
                "--output-format", "stream-json", "--verbose", "--name", title]
         job.log("[polecenie]\n" + task + "\n(+ instrukcje tworzenia lekcji StudyFlow)")
         job.progress = None
-        job.stage = "Claude pracuje…"
+        job.set_stage("Claude pracuje…")
         final: dict = {}
 
         def on_line(line: str):

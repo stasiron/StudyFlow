@@ -7,6 +7,13 @@
  * Lekcja jeszcze niewygenerowana jest pokazana jako „(wkrótce)”, bez linku.
  */
 (function () {
+  // pomiar czasu nauki (czas.js leży obok nav.js) — każda lekcja ładuje nav.js, więc nie trzeba zmieniać lekcji
+  try {
+    var me = document.currentScript && document.currentScript.src;
+    if (me && !window.__sfTime) { var t = document.createElement('script'); t.src = me.replace(/nav\.js(\?.*)?$/, 'czas.js'); t.defer = true; document.head.appendChild(t); }
+  } catch (e) { /* bez pomiaru */ }
+})();
+(function () {
   var K = window.KURS || { lessons: [] };
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
   function label(l) { return 'Lekcja ' + esc(l.n) + ': ' + esc(l.title); }

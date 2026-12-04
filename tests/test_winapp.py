@@ -8,6 +8,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="tylko Windows")
 from studyflow import __version__, winapp  # noqa: E402
 
 TEST_KEY = r"Software\StudyFlowTests\Uninstall\StudyFlow"
+TEST_PROTO = r"Software\StudyFlowTests\Classes\studyflow"
 
 
 @pytest.fixture
@@ -17,10 +18,12 @@ def fake_shell(tmp_path, monkeypatch):
     monkeypatch.setattr(winapp, "start_menu_dir", lambda: start)
     monkeypatch.setattr(winapp, "desktop_dir", lambda: desk)
     monkeypatch.setattr(winapp, "UNINSTALL_KEY", TEST_KEY)
+    monkeypatch.setattr(winapp, "PROTOCOL_KEY", TEST_PROTO)  # prawdziwy studyflow:// zostaje nietknięty
     monkeypatch.setattr(winapp, "set_jump_list", lambda projects: None)
     import winreg
     yield start, desk
-    for k in (TEST_KEY, r"Software\StudyFlowTests\Uninstall", r"Software\StudyFlowTests"):
+    winapp.unregister_protocol()
+    for k in (TEST_KEY, r"Software\StudyFlowTests\Uninstall", r"Software\StudyFlowTests\Classes", r"Software\StudyFlowTests"):
         try:
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, k)
         except OSError:
@@ -74,3 +77,14 @@ def test_ensure_registered_keeps_other_working_copy(fake_shell, monkeypatch, tmp
     other.unlink()                                   # tamta kopia zniknęła → skrót wraca do tej
     winapp.ensure_registered()
     assert winapp._is_ours(winapp.read_shortcut(start / "StudyFlow.lnk"))
+
+
+def test_uninstall_keeps_other_copys_entry_and_protocol(fake_shell, monkeypatch):
+    """Odinstalowanie jednej kopii nie wyrejestrowuje drugiej (deweloperska obok instalowanej)."""
+    winapp.register_uninstall()
+    winapp.register_protocol()
+    monkeypatch.setattr(winapp, "APP_DIR", winapp.APP_DIR / "inna-kopia")
+    monkeypatch.setattr(winapp, "gui_python", lambda: winapp.APP_DIR / ".venv" / "Scripts" / "pythonw.exe")
+    winapp.uninstall()
+    assert winapp.read_uninstall(TEST_KEY) is not None
+    assert winapp.read_protocol()

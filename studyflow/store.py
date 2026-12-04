@@ -39,9 +39,15 @@ EVENT_KINDS: dict[str, str] = {
 LANGS = {"en": "angielski", "pl": "polski", "auto": "wykryj automatycznie"}
 TERMINOLOGY = {
     "pl": "polskie terminy (angielskie w słowniczku)",
+    "pl-only": "wyłącznie polskie — bez angielskich słówek",
     "en": "angielskie terminy",
     "pl+en": "polski termin + angielski w nawiasie",
 }
+
+# „wyłącznie polskie”: dopisywane do poleceń lekcji i rozmowy (bez znaków specjalnych cmd.exe: %^"!)
+PL_ONLY_RULE = ("Pisz wyłącznie po polsku: żadnych angielskich odpowiedników, wtrąceń ani nawiasów (ang. …), "
+                "także w słowniczku — tam tylko polskie terminy z definicjami. Angielskie słowa z zajęć przekładaj "
+                "na polskie nazwy.")
 
 SUBJECTS_DIR = "przedmioty"
 INBOX_DIR = "inbox"
@@ -63,6 +69,11 @@ DEFAULT_DATA: dict[str, Any] = {
         "backup_recordings": False,   # kopie zapasowe także z nagraniami (dużo miejsca)
         "autostart_chat": "",         # przy otwarciu projektu: "" | "chat" (rozmowa) | "server" (Remote Control)
         "tailnet_site": False,        # przy otwarciu projektu: strona nauki w sieci Tailscale
+        "tailnet_panel": False,       # przy otwarciu projektu: panel sterowania (budzenie rozmów Claude) w Tailscale
+        "site_repo": "",              # repozytorium GitHub strony do hostowania („Zaktualizuj układ stron”)
+        "auto_lessons": True,         # „Komplet” na zajęciach → StudyFlow sam robi lekcję (automation.py)
+        "notifications": True,        # powiadomienia Windows (lekcja gotowa, transkrypcja gotowa w tle)
+        "keep_in_tray": True,         # zamknięcie okna chowa StudyFlow do zasobnika — praca trwa w tle
         "engine": {
             "model": "large-v3",
             "device": "auto",         # auto | cuda | cpu
@@ -83,6 +94,10 @@ DEFAULT_DATA: dict[str, Any] = {
     "events": [],        # {id, subject, kind, date, time, end, room, title, notes}
     "days_off": [],      # {date, note}
     "recordings": [],    # patrz importer.py
+    # ręczne przypisanie materiału do dnia zajęć: {ścieżka materiału względem folderu nauki: "YYYY-MM-DD"}
+    "material_dates": {},
+    # „Komplet” na dniu zajęć: {subject, kind, date, marked_at, state, job, lesson, error} — patrz automation.py
+    "class_marks": [],
 }
 
 PALETTE = ["#4f6bed", "#d9534f", "#2e9d6a", "#c2861a", "#8a55c9", "#1f8fa8", "#c4487f", "#6b7a8f"]
@@ -267,8 +282,9 @@ class Store:
                     old_version = int(raw.get("version") or 1)
                     _deep_merge(data, raw)
                     data["version"] = old_version
-                    if old_version < DATA_VERSION:
-                        # kopia danych sprzed zmiany formatu — można do niej wrócić ręcznie
+                    if old_version != DATA_VERSION:
+                        # kopia danych sprzed zmiany formatu — można do niej wrócić ręcznie; także gdy plik
+                        # zapisała nowsza wersja StudyFlow, a otwiera go starsza (powrót do poprzedniej wersji)
                         keep = self.root / INTERNAL_DIR / f"studyflow.v{old_version}.json"
                         if not keep.exists():
                             keep.write_text(self.file.read_text(encoding="utf-8"), encoding="utf-8")

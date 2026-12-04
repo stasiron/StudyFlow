@@ -3,6 +3,7 @@ name: studyflow-teach
 description: Układa plan kursu i tworzy pojedynczo interaktywne lekcje HTML, ściągi i słowniczek z transkrypcji zajęć (wykład, ćwiczenia, laboratorium) oraz materiałów wrzuconych przez studenta (slajdy, PDF-y, zdjęcia) w przestrzeni nauki StudyFlow. Używaj, gdy użytkownik prosi o lekcję, powtórkę, quiz, notatki albo przygotowanie do kolokwium z nagranych zajęć.
 argument-hint: "Z czego zrobić lekcję? (np. dzisiejszy wykład z fizyki)"
 ---
+<!-- Na podstawie skilla „teach” Matta Pococka (MIT): https://github.com/mattpocock/skills — szczegóły w THIRD_PARTY_NOTICES.md -->
 
 # StudyFlow — lekcje z nagranych zajęć
 
@@ -57,6 +58,9 @@ w wersji prowadzącego).
   (podfoldery w nazwie są zastąpione przez `__`). Rysunków i wykresów tam nie ma — jeśli są ważne, napisz to.
 - Starych formatów (`.ppt`, `.doc`, `.xls`) i archiwów nie przeczytasz — wspomnij w podsumowaniu, żeby
   student zapisał je jako PDF.
+- Student może rozkładać materiały do podfolderów (np. na laboratoriach `Wejściówki/` i `Protokoły/`).
+  Nazwa folderu mówi, do czego służy materiał — np. lekcja przed wejściówką opiera się na `Wejściówki/`,
+  a pomoc przy sprawozdaniu na `Protokoły/`.
 - Dopasuj materiały do zajęć po dacie w nazwie pliku, po temacie lub po treści transkrypcji
   („jak na slajdzie 12…”). Gdy materiał wykracza poza nagrane zajęcia, wykorzystaj go do uzupełnienia
   lekcji lub ćwiczeń, ale zaznacz, co pochodzi tylko z materiałów.
@@ -73,9 +77,12 @@ Stosuj ustawienia z polecenia:
   - `polskie terminy` → używaj polskich nazw; angielski odpowiednik tylko w słowniczku
     (`reference/slowniczek.html`) i przy pierwszym wystąpieniu jako `<span class="en">(ang. …)</span>`;
   - `angielskie terminy` → terminy po angielsku, wyjaśnienia w języku nauki;
-  - `polski termin + angielski w nawiasie` → zawsze oba.
+  - `polski termin + angielski w nawiasie` → zawsze oba;
+  - `wyłącznie polskie — bez angielskich słówek` → tylko polskie nazwy, bez `(ang. …)`, angielskich wtrąceń
+    i odpowiedników — także w słowniczku i quizach. Angielskie słowa z zajęć przekładasz na polskie.
 - Słowniczek prowadź zawsze, gdy zajęcia są w innym języku niż nauka: termin, odpowiednik,
-  jednozdaniowa definicja, data zajęć, na których padł. Trzymaj się go konsekwentnie we wszystkich lekcjach.
+  jednozdaniowa definicja, data zajęć, na których padł (przy „wyłącznie polskie”: termin i definicja, bez
+  odpowiednika). Trzymaj się go konsekwentnie we wszystkich lekcjach.
 
 ## Misja
 

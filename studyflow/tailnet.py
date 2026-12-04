@@ -1,12 +1,15 @@
-"""Strona nauki w sieci Tailscale (tailnet): spis treści, przedmioty, lekcje, materiały — na telefonie.
+"""Strony w sieci Tailscale (tailnet), na telefonie:
+- `site` — strona nauki: spis treści, przedmioty, lekcje, materiały (tylko odczyt plików);
+- `panel` — panel sterowania: budzenie rozmów Claude z Remote Control dla przedmiotów (remote_panel.py).
 
-Bezpieczeństwo:
+Bezpieczeństwo (strona nauki; panel ma własne zasady w remote_panel.py):
 - osobny, prosty serwer TYLKO do odczytu plików strony (bez API panelu, które np. otwiera terminale),
   słucha wyłącznie na 127.0.0.1;
 - `tailscale serve` (nie `funnel`) udostępnia go tylko urządzeniom w Twoim tailnecie, przez HTTPS;
 - pliki wewnętrzne (studyflow.json, .studyflow/, .claude/, materialy/.tekst/, …) nie są wydawane.
 
-Działa, dopóki okno projektu jest otwarte; po zamknięciu adres jest wyłączany.
+Działa, dopóki okno projektu jest otwarte; po zamknięciu adres jest wyłączany. Włączenie jest zapisane
+w ustawieniach projektu (tailnet_site / tailnet_panel), więc przy następnym starcie włącza się samo.
 """
 from __future__ import annotations
 
@@ -29,9 +32,6 @@ log = logging.getLogger("studyflow.tailnet")
 FIRST_PORT = 8443  # kolejne projekty: 8444, 8445, …
 HIDDEN_DIRS = {"_wrzuc_nagrania", "inbox"}
 
-_lock = threading.RLock()
-_server: http.server.ThreadingHTTPServer | None = None
-_state: dict = {"active": False, "busy": False, "url": "", "error": "", "fix": "", "port": None}
 
 
 # ---------------------------------------------------------------- serwer plików (tylko odczyt)
@@ -94,27 +94,6 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def _start_server(root: Path) -> int:
-    global _server
-    if _server is not None:
-        if Path(_server.RequestHandlerClass.root) == root:
-            return _server.server_address[1]
-        _stop_server()
-    handler = type("Handler", (_Handler,), {"root": root})
-    _server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    _server.daemon_threads = True
-    threading.Thread(target=_server.serve_forever, name="tailnet-site", daemon=True).start()
-    return _server.server_address[1]
-
-
-def _stop_server() -> None:
-    global _server
-    if _server is not None:
-        _server.shutdown()
-        _server.server_close()
-        _server = None
-
-
 # ---------------------------------------------------------------- tailscale
 def tailscale_exe() -> str | None:
     exe = shutil.which("tailscale")
@@ -174,92 +153,177 @@ def explain(err: str) -> tuple[str, str]:
     return err.strip()[:400] or "Nie udało się włączyć udostępniania w Tailscale.", ""
 
 
-def project_port(pid: str) -> int:
-    """Stały port HTTPS projektu w tailnecie (zapamiętany w konfiguracji aplikacji)."""
+def project_port(pid: str, key: str = "tailnet_port") -> int:
+    """Stały port HTTPS projektu w tailnecie (zapamiętany w konfiguracji aplikacji).
+    key: "tailnet_port" — strona nauki, "tailnet_panel_port" — panel sterowania."""
     from .config import load_config, save_config  # noqa: PLC0415
     cfg = load_config()
     proj = cfg.project(pid) or {}
-    if proj.get("tailnet_port"):
-        return int(proj["tailnet_port"])
-    taken = {int(p["tailnet_port"]) for p in cfg.projects if p.get("tailnet_port")} | set(_serve_ports())
+    if proj.get(key):
+        return int(proj[key])
+    taken = {int(p[k]) for p in cfg.projects for k in PORT_KEYS if p.get(k)} | set(_serve_ports())
     port = FIRST_PORT
     while port in taken or port == 443:
         port += 1
     if proj:
-        proj["tailnet_port"] = port
+        proj[key] = port
         save_config(cfg)
     return port
 
 
+def owner_login(st: dict) -> str:
+    """Login (e-mail) właściciela tego komputera w Tailscale — z `tailscale status --json`."""
+    uid = (st.get("Self") or {}).get("UserID")
+    user = (st.get("User") or {}).get(str(uid)) or {}
+    return user.get("LoginName") or ""
+
+
+class Share:
+    """Jedna strona udostępniona w tailnecie: lokalny serwer (127.0.0.1) + `tailscale serve` na stałym porcie.
+
+    Dwie niezależne: `site` (strona nauki, tylko odczyt plików) i `panel` (panel sterowania — remote_panel.py)."""
+
+    def __init__(self, key: str, port_key: str, make_handler, label: str):
+        self.key, self.port_key, self.make_handler, self.label = key, port_key, make_handler, label
+        self._lock = threading.RLock()
+        self._server: http.server.ThreadingHTTPServer | None = None
+        self._root: Path | None = None
+        self.owner = ""  # login właściciela w Tailscale (panel wpuszcza tylko jego)
+        self._state: dict = {"active": False, "busy": False, "url": "", "error": "", "fix": "", "port": None}
+
+    # ---------- lokalny serwer
+    def _start_server(self, root: Path) -> int:
+        if self._server is not None:
+            if self._root == root:
+                return self._server.server_address[1]
+            self._stop_server()
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self.make_handler(root, self))
+        self._server.daemon_threads = True
+        self._root = root
+        threading.Thread(target=self._server.serve_forever, name=f"tailnet-{self.key}", daemon=True).start()
+        return self._server.server_address[1]
+
+    def _stop_server(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+            self._root = None
+
+    # ---------- stan i sterowanie
+    def state(self) -> dict:
+        with self._lock:
+            return dict(self._state)
+
+    def start(self, root: Path, pid: str) -> dict:
+        with self._lock:
+            self._state.update(busy=True, error="", fix="")
+        try:
+            st = _status()
+            if st.get("BackendState") != "Running":
+                raise RuntimeError(f"Tailscale: {st.get('BackendState') or 'nie działa'}")
+            dns = ((st.get("Self") or {}).get("DNSName") or "").rstrip(".")
+            if not dns:
+                raise RuntimeError("Tailscale nie podał nazwy tego komputera (MagicDNS wyłączony?)")
+            self.owner = owner_login(st)
+            port = project_port(pid, self.port_key)
+            local = self._start_server(root)
+            r = _ts("serve", "--bg", f"--https={port}", f"http://127.0.0.1:{local}")
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr or r.stdout).strip())
+            url = f"https://{dns}:{port}/"
+            with self._lock:
+                self._state.update(active=True, url=url, port=port)
+            log.info("%s w tailnecie: %s", self.label, url)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            msg, fix = explain(str(e) if not isinstance(e, subprocess.TimeoutExpired) else "Tailscale nie odpowiada")
+            log.warning("Tailnet (%s): %s (%s)", self.key, msg, e)
+            self._stop_server()
+            with self._lock:
+                self._state.update(active=False, url="", error=msg, fix=fix)
+        finally:
+            with self._lock:
+                self._state["busy"] = False
+        return self.state()
+
+    def stop(self) -> dict:
+        with self._lock:
+            port = self._state.get("port")
+            was_active = self._state.get("active")
+            self._state.update(active=False, url="", error="", fix="")
+        if port and was_active:
+            try:
+                _ts("serve", f"--https={port}", "off", timeout=15)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                log.info("Nie wyłączono adresu w tailnecie: %s", e)
+        self._stop_server()
+        return self.state()
+
+    def start_async(self, root: Path, pid: str) -> None:
+        with self._lock:
+            self._state["busy"] = True
+        threading.Thread(target=self.start, args=(root, pid), name=f"tailnet-{self.key}-start", daemon=True).start()
+
+    def restart(self, root: Path, pid: str) -> dict:
+        """Przeładowanie: zdejmuje adres i lokalny serwer, potem włącza wszystko od nowa."""
+        with self._lock:
+            self._state["reloading"] = True
+        try:
+            self.stop()
+            return self.start(root, pid)
+        finally:
+            with self._lock:
+                self._state["reloading"] = False
+
+    def restart_async(self, root: Path, pid: str) -> None:
+        with self._lock:
+            self._state.update(busy=True, reloading=bool(self._state.get("active")))
+        threading.Thread(target=self.restart, args=(root, pid), name=f"tailnet-{self.key}-restart", daemon=True).start()
+
+
+def _site_handler(root: Path, _share: Share):
+    return type("Handler", (_Handler,), {"root": root})
+
+
+def _panel_handler(root: Path, share: Share):
+    from . import remote_panel  # noqa: PLC0415  (panel zależy od claude_tools — ładujemy go dopiero tu)
+    return remote_panel.make_handler(root, share)
+
+
+PORT_KEYS = ("tailnet_port", "tailnet_panel_port")
+site = Share("site", "tailnet_port", _site_handler, "Strona nauki")
+panel = Share("panel", "tailnet_panel_port", _panel_handler, "Panel sterowania")
+SHARES = {"site": site, "panel": panel}
+
+
+# zgodność: dotychczasowe wywołania dotyczą strony nauki
 def state() -> dict:
-    with _lock:
-        return dict(_state)
+    return site.state()
 
 
 def start(root: Path, pid: str) -> dict:
-    with _lock:
-        _state.update(busy=True, error="", fix="")
-    try:
-        st = _status()
-        if st.get("BackendState") != "Running":
-            raise RuntimeError(f"Tailscale: {st.get('BackendState') or 'nie działa'}")
-        dns = ((st.get("Self") or {}).get("DNSName") or "").rstrip(".")
-        if not dns:
-            raise RuntimeError("Tailscale nie podał nazwy tego komputera (MagicDNS wyłączony?)")
-        port = project_port(pid)
-        local = _start_server(root)
-        r = _ts("serve", "--bg", f"--https={port}", f"http://127.0.0.1:{local}")
-        if r.returncode != 0:
-            raise RuntimeError((r.stderr or r.stdout).strip())
-        url = f"https://{dns}:{port}/"
-        with _lock:
-            _state.update(active=True, url=url, port=port)
-        log.info("Strona nauki w tailnecie: %s", url)
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        msg, fix = explain(str(e) if not isinstance(e, subprocess.TimeoutExpired) else "Tailscale nie odpowiada")
-        log.warning("Tailnet: %s (%s)", msg, e)
-        _stop_server()
-        with _lock:
-            _state.update(active=False, url="", error=msg, fix=fix)
-    finally:
-        with _lock:
-            _state["busy"] = False
-    return state()
+    return site.start(root, pid)
 
 
 def stop() -> dict:
-    with _lock:
-        port = _state.get("port")
-        was_active = _state.get("active")
-        _state.update(active=False, url="", error="", fix="")
-    if port and was_active:
-        try:
-            _ts("serve", f"--https={port}", "off", timeout=15)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-            log.info("Nie wyłączono adresu w tailnecie: %s", e)
-    _stop_server()
-    return state()
-
-
-def start_async(root: Path, pid: str) -> None:
-    with _lock:
-        _state["busy"] = True
-    threading.Thread(target=start, args=(root, pid), name="tailnet-start", daemon=True).start()
+    return site.stop()
 
 
 def restart(root: Path, pid: str) -> dict:
-    """Przeładowanie: zdejmuje adres i lokalny serwer, potem włącza wszystko od nowa."""
-    with _lock:
-        _state["reloading"] = True
-    try:
-        stop()
-        return start(root, pid)
-    finally:
-        with _lock:
-            _state["reloading"] = False
+    return site.restart(root, pid)
+
+
+def start_async(root: Path, pid: str) -> None:
+    site.start_async(root, pid)
 
 
 def restart_async(root: Path, pid: str) -> None:
-    with _lock:
-        _state.update(busy=True, reloading=bool(_state.get("active")))
-    threading.Thread(target=restart, args=(root, pid), name="tailnet-restart", daemon=True).start()
+    site.restart_async(root, pid)
+
+
+def _start_server(root: Path) -> int:
+    return site._start_server(root)
+
+
+def _stop_server() -> None:
+    site._stop_server()

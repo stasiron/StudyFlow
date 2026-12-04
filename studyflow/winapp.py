@@ -16,6 +16,7 @@ Wszystko przez ctypes (COM), bez dodatkowych bibliotek.
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import os
 import sys
@@ -34,8 +35,34 @@ APP_DIR = PACKAGE_DIR.parent
 ICON = PACKAGE_DIR / "resources" / "icon" / "studyflow.ico"
 DESCRIPTION = "StudyFlow — nauka z nagrań zajęć"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\StudyFlow"
+PROTOCOL = "studyflow"  # studyflow://open?project=…&view=… — klik w powiadomienie Windows otwiera aplikację
+PROTOCOL_KEY = rf"Software\Classes\{PROTOCOL}"
+# Instalator (Inno Setup, installer/StudyFlow.iss): ten sam AppId co w skrypcie — jego wpis w Aplikacjach
+SETUP_APP_ID = "{3C968B27-3420-4C1A-A4EA-2A24AC53A113}"
+SETUP_UNINSTALL_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{SETUP_APP_ID}_is1"
+SETUP_INFO = APP_DIR / "installer.json"   # zapisuje go instalator: wersja i wybrane opcje
 
 IS_WINDOWS = sys.platform == "win32"
+
+
+# ---------------------------------------------------------------- instalator (StudyFlow-Setup.exe)
+def setup_info() -> dict | None:
+    """Opcje z instalatora ({version, desktop, autostart, whisper}) albo None — kopia z ZIP-a / git clone."""
+    try:
+        d = json.loads(SETUP_INFO.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def installed_by_setup() -> bool:
+    """Kopia z instalatora: skróty, protokół i wpis w Aplikacjach należą do niego (i jego deinstalatora)."""
+    return setup_info() is not None
+
+
+def setup_uninstaller() -> Path | None:
+    exe = APP_DIR / "unins000.exe"
+    return exe if exe.exists() else None
 
 
 # ---------------------------------------------------------------- ścieżki
@@ -65,6 +92,45 @@ def start_menu_shortcut() -> Path:
 
 def desktop_shortcut() -> Path:
     return desktop_dir() / f"{APP_NAME}.lnk"
+
+
+def startup_shortcut() -> Path:
+    """Skrót w Autostarcie (shell:startup) — StudyFlow uruchamia się po zalogowaniu do Windows."""
+    return _shell_folder(0x0007) / f"{APP_NAME}.lnk"  # CSIDL_STARTUP
+
+
+def autostart_project() -> str | None:
+    """Projekt, który StudyFlow otwiera po zalogowaniu do Windows (None = wyłączone)."""
+    if not IS_WINDOWS:
+        return None
+    lnk = startup_shortcut()
+    try:
+        mtime = lnk.stat().st_mtime_ns
+    except OSError:
+        return None
+    if _autostart_cache.get("key") == (str(lnk), mtime):  # panel pyta o to co 2 s — skrót czytamy tylko po zmianie
+        return _autostart_cache["pid"]
+    try:
+        args = read_shortcut(lnk)["args"].split()
+    except OSError:
+        return None
+    pid = args[args.index("--project") + 1] if "--project" in args[:-1] else ""
+    _autostart_cache.update(key=(str(lnk), mtime), pid=pid)
+    return pid
+
+
+_autostart_cache: dict = {}
+
+
+def set_autostart(pid: str | None) -> str | None:
+    """Włącza (dla projektu pid) albo wyłącza (None) uruchamianie StudyFlow po zalogowaniu.
+    Jeden skrót = jeden projekt: włączenie dla tego projektu zastępuje poprzedni. Bez uprawnień administratora."""
+    lnk = startup_shortcut()
+    if pid:  # po zalogowaniu okno startuje schowane w zasobniku — auto-lekcje działają, nic nie wyskakuje
+        write_shortcut(lnk, ["--project", pid, "--hidden"], description="StudyFlow — uruchamianie po zalogowaniu")
+    else:
+        lnk.unlink(missing_ok=True)
+    return pid or None
 
 
 # ---------------------------------------------------------------- COM przez ctypes
@@ -283,6 +349,52 @@ def register_uninstall(key_path: str | None = None) -> None:
             winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, 1)
 
 
+def protocol_command() -> str:
+    return f'"{gui_python()}" -m studyflow --url "%1"'
+
+
+def register_protocol() -> None:
+    """Adres studyflow:// (HKCU, bez uprawnień administratora) — z niego korzystają powiadomienia Windows."""
+    import winreg  # noqa: PLC0415
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY, 0, winreg.KEY_WRITE) as k:
+        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "URL:StudyFlow")
+        winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY + r"\DefaultIcon", 0, winreg.KEY_WRITE) as k:
+        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f"{ICON},0")
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY + r"\shell\open\command", 0,
+                            winreg.KEY_WRITE) as k:
+        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, protocol_command())
+
+
+def read_protocol() -> str | None:
+    import winreg  # noqa: PLC0415
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY + r"\shell\open\command") as k:
+            return winreg.QueryValueEx(k, "")[0]
+    except OSError:
+        return None
+
+
+def unregister_protocol() -> None:
+    import winreg  # noqa: PLC0415
+    for sub in (r"\shell\open\command", r"\shell\open", r"\shell", r"\DefaultIcon", ""):
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, PROTOCOL_KEY + sub)
+        except OSError:
+            pass
+
+
+def is_foreground(hwnd: int) -> bool:
+    """Czy to okno jest teraz na wierzchu (użytkownik w nim pracuje)."""
+    if not IS_WINDOWS or not hwnd:
+        return False
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.restype = ctypes.c_void_p
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    fg = user32.GetForegroundWindow()
+    return bool(fg) and (fg == hwnd or user32.GetAncestor(ctypes.c_void_p(fg), 3) == hwnd)  # GA_ROOTOWNER
+
+
 def read_uninstall(key_path: str | None = None) -> dict | None:
     key_path = key_path or UNINSTALL_KEY
     import winreg  # noqa: PLC0415
@@ -326,7 +438,14 @@ def install(desktop: bool = True) -> list[str]:
 def ensure_registered() -> None:
     """Przy każdym starcie: dorób brakujący albo zepsuty skrót w menu Start i wpis w Aplikacjach (np. po
     aktualizacji). Skrótu na pulpicie nie tworzy na nowo. Gdy menu Start wskazuje inną, działającą kopię
-    StudyFlow (np. zainstalowaną z GitHuba obok wersji deweloperskiej), zostawiamy ją — `--install` przestawia."""
+    StudyFlow (np. zainstalowaną z GitHuba obok wersji deweloperskiej), zostawiamy ją — `--install` przestawia.
+    Kopia z instalatora niczego tu nie zakłada: skróty, protokół i wpis w Aplikacjach robi instalator."""
+    if installed_by_setup():
+        upgrade_shortcuts(desktop_dir())
+        old = read_uninstall()  # wpis po dawnym instalatorze-skrypcie dla tego samego folderu → zostaje tylko nowy
+        if old and old.get("InstallLocation") == str(APP_DIR):
+            unregister_uninstall()
+        return
     lnk = start_menu_shortcut()
     try:
         info = read_shortcut(lnk) if lnk.exists() else None
@@ -338,8 +457,13 @@ def ensure_registered() -> None:
     upgrade_shortcuts(desktop_dir())
     reg = read_uninstall()
     other = reg and reg.get("InstallLocation") not in ("", str(APP_DIR)) and Path(reg["InstallLocation"]).exists()
+    setup = read_uninstall(SETUP_UNINSTALL_KEY)  # obok jest kopia z instalatora — to ona jest „tą” aplikacją
+    if setup and setup.get("InstallLocation") and Path(setup["InstallLocation"]).exists():
+        other = True
     if not other and (not reg or reg.get("DisplayVersion") != __version__ or reg.get("UninstallString") != uninstall_command()):
         register_uninstall()
+    if not other and read_protocol() != protocol_command():
+        register_protocol()
 
 
 def is_installed_copy() -> bool:
@@ -361,13 +485,27 @@ def remove_folder_after_exit(folder: Path) -> None:
 def uninstall() -> list[str]:
     """Usuwa skróty StudyFlow i wpis w Aplikacjach. Dane nauki, ustawienia i folder programu zostają."""
     removed = []
-    for folder in (start_menu_dir(), desktop_dir()):
+    for folder in (start_menu_dir(), desktop_dir(), startup_shortcut().parent):
         for lnk in our_shortcuts(folder):
             lnk.unlink(missing_ok=True)
             removed.append(str(lnk))
     set_jump_list([])
-    unregister_uninstall()
+    # wpis w Aplikacjach i studyflow:// usuwamy tylko, gdy są tej kopii — druga kopia (np. deweloperska obok
+    # instalowanej) zostaje zarejestrowana
+    info = read_uninstall()
+    if info is not None and _same_dir(info.get("InstallLocation", ""), APP_DIR):
+        unregister_uninstall()
+    cmd = read_protocol() or ""
+    if str(gui_python()).lower() in cmd.lower():
+        unregister_protocol()
     return removed
+
+
+def _same_dir(a: str, b: Path) -> bool:
+    try:
+        return bool(a) and Path(a).resolve() == Path(b).resolve()
+    except OSError:
+        return False
 
 
 # ---------------------------------------------------------------- lista skoków (prawy klik na pasku zadań)

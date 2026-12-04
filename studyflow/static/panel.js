@@ -6,6 +6,7 @@ let ENGINE = null;       // status rozpoznawania mowy
 let CLAUDE = null;       // status Claude Code
 const classCache = {};   // dane zajęć (lekcje, daty) dla widoku przedmiotu
 let rendered = { key: null, sig: null };
+let anchorHold = 0;
 let weekOffset = 0;      // przewijanie tygodni w planie
 
 const WEEKDAYS = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
@@ -61,6 +62,10 @@ const ICONS = {
   grid: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 10h17M3.5 15h17M10 4.5v15"/>',
   slides: '<rect x="3.5" y="4" width="17" height="12" rx="1.5"/><path d="M12 16v4M8.5 20h7M7.5 12.5l3-3 2.5 2 3.5-3.5"/>',
   archive: '<rect x="3.5" y="4" width="17" height="5" rx="1.2"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>',
+  download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
+  move: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M9.5 13.5h6M13 11l2.5 2.5L13 16"/>',
+  send: '<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>',
+  qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h2.5v2.5H14zM18 18h2.5v2.5H18zM18 14h2.5M14 18v2.5h2"/>',
   upload: '<path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
 };
 function icon(name, cls) {
@@ -143,6 +148,20 @@ const shortDate = (s) => { const d = parseISO(s); return `${d.getDate()} ${MONTH
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const fmtTime = (iso) => (iso ? iso.slice(11, 16) : "");
 const fmtDur = (s) => { if (!s) return ""; s = Math.round(s); const m = Math.max(1, Math.round(s / 60)); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+// dokładny czas trwania: „45 s”, „3 min 12 s”, „1 h 5 min”
+const fmtSecs = (s) => { if (s == null) return ""; s = Math.round(s); if (s < 60) return `${s} s`; const m = Math.floor(s / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min${s % 60 && m < 10 ? ` ${s % 60} s` : ""}`; };
+const fmtTs = (ts) => { const d = new Date(ts * 1000); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+// „Transkrypcja 3 min · czekało 1 min” — co trwało ile (z job.timings albo recording.timings)
+function timingText(t, label) {
+  if (!t || t.took == null) return "";
+  return [`${label} ${fmtSecs(t.took)}`, t.wait >= 30 ? `czekało ${fmtSecs(t.wait)}` : null].filter(Boolean).join(" · ");
+}
+function phasesList(t) {
+  const ph = (t && t.phases || []).filter((p) => p.secs >= 1);
+  if (!ph.length) return null;
+  return h("div", { class: "phases" }, ph.map((p) => h("div", { class: "ph" }, h("span", {}, p.name), h("span", { class: "grow dots" }), h("b", {}, fmtSecs(p.secs)))));
+}
 function daysUntil(dateStr) { return Math.round((parseISO(dateStr) - parseISO(S.today)) / 86400000); }
 function countdown(dateStr) { const n = daysUntil(dateStr); return n < 0 ? "minęło" : n === 0 ? "dziś" : n === 1 ? "jutro" : n < 5 ? `za ${n} dni` : `za ${n} dni`; }
 const plural = (n, one, few, many) => `${n} ${n === 1 ? one : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) ? few : many}`;
@@ -211,25 +230,56 @@ const emptyBox = (ic, text, action) => h("div", { class: "empty" }, icon(ic), h(
 function viewToday() {
   const hr = new Date().getHours();
   const greet = hr < 5 ? "Dobranoc" : hr < 18 ? "Dzień dobry" : "Dobry wieczór";
-  const page = h("div", { class: "page" }, head(greet, cap(longDate(S.today)), [btn("Dodaj nagrania", () => go("#nagrania"), "", "inbox")]));
+  const page = h("div", { class: "page" }, head(greet, cap(longDate(S.today)), [
+    btn("Eksportuj układ stron", exportSite, "ghost", "download", { title: "Strony nauki bez nagrań, transkrypcji i materiałów — jeden plik ZIP do wrzucenia na serwer" }),
+    btn("Zaktualizuj układ stron", publishDialog, "ghost", "upload", { title: "To samo, a potem commit i push do repozytorium GitHub" }),
+    btn("Dodaj nagrania", () => go("#nagrania"), "", "inbox")]));
   if (!activeSubjects().length) page.append(welcome());
   const hol = (S.holidays || []).find((x) => x.date === S.today);
   if (hol) page.append(h("div", { class: "note warn", style: "margin-bottom:24px" }, icon("calendar"), h("div", {}, h("b", {}, `Dziś święto: ${hol.name}. `), "Zajęć z planu dziś nie ma.")));
 
   const left = h("div", {});
-  const classes = S.today_classes, hasPlan = curSchedule().length > 0;
-  left.append(sec("Dzisiejsze zajęcia", classes.length ? plural(classes.length, "zajęcia", "zajęcia", "zajęć") : null),
-    h("div", { class: "card flush" }, classes.length ? classes.map(classRow) : emptyBox("calendar", hasPlan ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
-      hasPlan ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft"))));
+  left.append(...dayClasses(curSchedule().length > 0));
   const todos = todoItems();
   left.append(sec("Do zrobienia"), h("div", { class: "card flush" }, todos.length ? todos : emptyBox("check", "Wszystko na bieżąco.")));
 
   const right = h("div", {});
+  right.append(sec("Czas nauki", h("a", { href: "#czytaj/index.html" }, "Strona nauki")), studyCard());
   right.append(sec("Nagrania z telefonu"), receiveCard());
   const upcoming = S.data.events.filter((e) => e.date >= S.today).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 5);
   right.append(sec("Nadchodzące terminy", h("a", { href: "#plan" }, "Wszystkie")), eventsCard(upcoming, "Brak zaplanowanych kolokwiów i egzaminów."));
   page.append(h("div", { class: "cols" }, left, right));
   return page;
+}
+// „Eksportuj / Zaktualizuj układ stron” — strona nauki do hostowania (publish.py)
+const linkNote = (r) => [r.added_to_index ? `${plural(r.added_to_index, "strona dopisana", "strony dopisane", "stron dopisanych")} do spisu` : "",
+  r.fixed_links ? `${plural(r.fixed_links, "link poprawiony", "linki poprawione", "linków poprawionych")}` : "",
+  r.removed_links ? `${plural(r.removed_links, "link", "linki", "linków")} do plików spoza strony → zwykły tekst` : ""].filter(Boolean).map((x) => " · " + x).join("");
+async function exportSite(ev) {
+  const b = ev.currentTarget; b.disabled = true;
+  try {
+    const r = await api("/api/site/export", "POST");
+    toast(`Gotowe: ${plural(r.pages, "strona", "strony", "stron")} w pliku ${r.path.split(/[\\/]/).pop()} (Pobrane)${linkNote(r)}`, 10000);
+  } finally { b.disabled = false; }
+}
+function publishDialog() {
+  const repo = S.site_repo || "";
+  const form = h("form", { class: "stack" },
+    field("Repozytorium GitHub", h("input", { name: "repo", value: repo, placeholder: "uzytkownik/repozytorium", required: true }), "",
+      "Strony bez nagrań, transkrypcji i materiałów trafią tam jako commit (gałąź main). Repozytorium podłączone do Vercela opublikuje je samo."),
+    h("p", { class: "small muted", id: "pub-status" }),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, icon("upload"), "Zaktualizuj")));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const sub = form.querySelector("[type=submit]"), st = form.querySelector("#pub-status");
+    sub.disabled = true; st.textContent = "Buduję strony i wysyłam do GitHuba…";
+    try {
+      const r = await api("/api/site/publish", "POST", { repo: formData(form).repo });
+      closeModal(); refresh();
+      toast(r.committed ? `Wysłano ${plural(r.pages, "stronę", "strony", "stron")} (commit ${r.commit})${linkNote(r)}` : `Bez zmian — GitHub ma już aktualną wersję (${r.commit})`, 10000);
+    } catch (err) { st.textContent = err.message || "Nie udało się"; sub.disabled = false; }
+  });
+  modal(h("h2", {}, "Zaktualizuj układ stron"), form);
 }
 function welcome() {
   const step = (n, t, d) => h("div", {}, h("b", {}, n), h("h4", {}, t), h("p", {}, d));
@@ -242,24 +292,84 @@ function welcome() {
       step(3, "Ucz się", "Claude przygotuje lekcje, ściągi i quizy. Rozmawiaj o materiale także na telefonie.")),
     h("div", { class: "row" }, btn("Dodaj pierwszy przedmiot", () => subjectDialog(null), "primary lg", "plus")));
 }
-function classRow(c) {
-  if (!c.subject) return h("div", { class: "cls" },
+// „Dzisiejsze zajęcia”: to, co trwa, i wszystko, co dziś jeszcze będzie — z przerwami między zajęciami.
+// Gdy dziś nic już nie zostało: wszystkie zajęcia najbliższego kolejnego dnia (S.next_classes z serwera).
+const clsMin = (hm) => { const [a, b] = String(hm || "0:0").split(":").map(Number); return a * 60 + (b || 0); };
+const clsEndMin = (c) => (clsMin(c.end) > clsMin(c.start) ? clsMin(c.end) : clsMin(c.end) + 1440); // kończy się po północy
+const nowMinOfDay = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const fmtMinutes = (m) => (m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`);
+const minToHM = (m) => `${pad(Math.floor(m / 60) % 24)}:${pad(m % 60)}`;
+function dayClasses(hasPlan) {
+  const now = nowMinOfDay(), today = S.today_classes;
+  const left = today.filter((c) => clsEndMin(c) > now);
+  const next = S.next_classes;
+  let title, more, list, live = true, on = S.today;
+  if (left.length) {
+    title = "Dzisiejsze zajęcia";
+    more = left.length < today.length ? `jeszcze ${left.length} z ${today.length}` : plural(left.length, "zajęcia", "zajęcia", "zajęć");
+  } else if (next) {
+    const n = daysUntil(next.date);
+    title = n === 1 ? "Jutro" : cap(plDate(next.date));
+    more = today.length ? "dziś już koniec zajęć" : "dziś bez zajęć";
+    list = next.classes; live = false; on = next.date;
+  } else {
+    return [sec("Dzisiejsze zajęcia"), h("div", { class: "card flush" }, emptyBox("calendar",
+      today.length ? "Dziś już koniec zajęć." : hasPlan ? "Dziś nie masz zajęć. Dobry dzień na powtórkę." : "Dodaj zajęcia do planu, a pojawią się tutaj.",
+      hasPlan ? null : btn("Ułóż plan zajęć", () => go("#plan"), "soft")))];
+  }
+  list = list || left;
+  const rows = [];
+  // trwa przerwa (coś się już dziś skończyło, a nic nie trwa) → pasek przerwy na górze, z tym, ile jeszcze zostało
+  const ended = live ? today.filter((c) => clsEndMin(c) <= now).map(clsEndMin) : [];
+  let lastEnd = ended.length && clsMin(list[0].start) > now ? Math.max(...ended) : null;
+  for (const c of list) {
+    const s = clsMin(c.start), e = clsEndMin(c);
+    if (lastEnd !== null && s >= lastEnd) rows.push(breakRow(lastEnd, s, live && now >= lastEnd && now < s ? s - now : null));
+    const state = !live ? "later" : s <= now ? "now" : "next";
+    rows.push(classRow(c, { state, on, left: state === "now" ? e - now : null, until: state === "next" && lastEnd === null ? s - now : null }));
+    lastEnd = lastEnd === null ? e : Math.max(lastEnd, e);
+  }
+  return [sec(title, more), h("div", { class: "card flush day" }, rows)];
+}
+function breakRow(from, to, leftNow) {
+  const len = to - from;
+  return h("div", { class: "brk" + (leftNow != null ? " on" : "") },
+    h("span", { class: "line" }),
+    h("span", { class: "lbl" }, len ? `Przerwa ${fmtMinutes(len)}` : "Bez przerwy", len ? h("span", { class: "t" }, ` · ${minToHM(from)}–${minToHM(to)}`) : null,
+      leftNow != null ? h("b", {}, ` · teraz, jeszcze ${fmtMinutes(leftNow)}`) : null),
+    h("span", { class: "line" }));
+}
+function classRow(c, opt = {}) {
+  const { state = "now", on = S.today } = opt;
+  const tag = state === "now" ? h("span", { class: "pill acc" }, icon("clock"), `Trwa · jeszcze ${fmtMinutes(opt.left)}`)
+    : opt.until != null ? h("span", { class: "pill" }, icon("clock"), `za ${fmtMinutes(opt.until)}`) : null;
+  const cls = "cls" + (state === "now" ? " now" : "");
+  if (!c.subject) return h("div", { class: cls },
     h("div", { class: "time" }, c.start, h("span", {}, c.end)),
     h("div", { class: "bar", style: { background: "#8a8f99" } }),
-    h("div", {}, h("div", { class: "name" }, c.title), c.room || c.notes ? h("div", { class: "meta" }, [c.room ? "Sala " + c.room : null, c.notes].filter(Boolean).join(" · ")) : null),
-    h("div", { class: "acts" }, iconBtn("edit", "Zmień", () => planDialog({ entry: S.data.schedule.find((e) => e.id === c.id) || c, on: S.today }))));
-  const recs = S.data.recordings.filter((r) => r.subject === c.subject && r.kind === c.kind && (r.start || "").startsWith(S.today));
-  const busy = recs.some((r) => ["queued", "transcribing"].includes(r.status));
-  const hasText = recs.some((r) => r.status === "done");
-  const lessons = recs.some((r) => r.lessons_made);
-  const step = (label, done, spin) => h("span", { class: "pill " + (done ? "ok" : spin ? "acc" : "") }, icon(done ? "check" : spin ? "loader" : "clock", spin ? "spin" : ""), label);
-  return h("div", { class: "cls" },
+    h("div", {}, h("div", { class: "name" }, c.title), c.room || c.notes ? h("div", { class: "meta" }, [c.room ? "Sala " + c.room : null, c.notes].filter(Boolean).join(" · ")) : null,
+      tag ? h("div", { class: "pipe" }, tag) : null),
+    h("div", { class: "acts" }, iconBtn("edit", "Zmień", () => planDialog({ entry: S.data.schedule.find((e) => e.id === c.id) || c, on }))));
+  if (state !== "now") return h("div", { class: cls },
     h("div", { class: "time" }, c.start, h("span", {}, c.end)),
     h("div", { class: "bar", style: { background: subjColor(c.subject) } }),
     h("div", {},
       h("div", { class: "name" }, subjName(c.subject), h("span", { class: "muted", style: "font-weight:400" }, c.kind !== DEFAULT_FORM ? " · " + kindName(c.subject, c.kind) : "")),
       c.room ? h("div", { class: "meta" }, "Sala " + c.room) : null,
-      h("div", { class: "pipe" }, step("Nagranie", recs.length > 0), step(busy ? "Transkrypcja…" : "Tekst", hasText, busy), step("Lekcje", lessons))),
+      tag ? h("div", { class: "pipe" }, tag) : null),
+    h("div", { class: "acts" }, iconBtn("chev", "Otwórz przedmiot", () => go(`#przedmiot/${c.subject}/${c.kind}`))));
+  const recs = S.data.recordings.filter((r) => r.subject === c.subject && r.kind === c.kind && (r.start || "").startsWith(S.today));
+  const busy = recs.some((r) => ["queued", "transcribing"].includes(r.status));
+  const hasText = recs.some((r) => r.status === "done");
+  const lessons = recs.some((r) => r.lessons_made);
+  const step = (label, done, spin) => h("span", { class: "pill " + (done ? "ok" : spin ? "acc" : "") }, icon(done ? "check" : spin ? "loader" : "clock", spin ? "spin" : ""), label);
+  return h("div", { class: cls },
+    h("div", { class: "time" }, c.start, h("span", {}, c.end)),
+    h("div", { class: "bar", style: { background: subjColor(c.subject) } }),
+    h("div", {},
+      h("div", { class: "name" }, subjName(c.subject), h("span", { class: "muted", style: "font-weight:400" }, c.kind !== DEFAULT_FORM ? " · " + kindName(c.subject, c.kind) : "")),
+      c.room ? h("div", { class: "meta" }, "Sala " + c.room) : null,
+      h("div", { class: "pipe" }, tag, step("Nagranie", recs.length > 0), step(busy ? "Transkrypcja…" : "Tekst", hasText, busy), step("Lekcje", lessons))),
     h("div", { class: "acts" },
       hasText && !lessons ? btn("Zrób lekcje", () => lessonDialog(c.subject, c.kind), "primary sm", "sparkles") : null,
       iconBtn("chev", "Otwórz przedmiot", () => go(`#przedmiot/${c.subject}/${c.kind}`))));
@@ -277,6 +387,22 @@ function todoItems() {
     const [sid, kind] = key.split("|");
     out.push(item("sparkles", "", `${subjName(sid)}${kind !== DEFAULT_FORM ? " · " + kindName(sid, kind) : ""}`, plural(rs.length, "nowa transkrypcja", "nowe transkrypcje", "nowych transkrypcji") + " bez lekcji",
       btn("Zrób lekcje", () => lessonDialog(sid, kind), "soft sm")));
+  }
+  const recentDays = {};
+  for (const r of S.data.recordings) {
+    const day = (r.start || "").slice(0, 10);
+    if (!r.subject || r.status === "unassigned" || r.lessons_made || !day || daysUntil(day) < -7 || day > S.today) continue;
+    if (classMark(r.subject, r.kind, day)) continue;
+    recentDays[`${r.subject}|${r.kind}|${day}`] = true;
+  }
+  for (const key of Object.keys(recentDays).sort().reverse().slice(0, 4)) {
+    const [sid, kind, day] = key.split("|");
+    out.push(item("check", "", `${subjName(sid)} · ${kindName(sid, kind)}, ${dayLabel(day)}`, "Masz już wszystko z tych zajęć? „Komplet” — a lekcja zrobi się sama.",
+      completeButton(sid, kind, day)));
+  }
+  for (const m of (S.data.class_marks || []).filter((x) => ["running", "waiting", "error"].includes(x.state))) {
+    out.push(item(m.state === "error" ? "alert" : "sparkles", m.state === "error" ? "warn" : "", `${subjName(m.subject)} · ${kindName(m.subject, m.kind)}, ${dayLabel(m.date)}`,
+      m.state === "error" ? (m.error || "Auto-lekcja się nie udała") : "Auto-lekcja", completeButton(m.subject, m.kind, m.date)));
   }
   if (ENGINE && !ENGINE.installed) out.push(item("cpu", "", "Zainstaluj rozpoznawanie mowy", "Bez tego nagrania nie zamienią się w tekst.", btn("Ustawienia", () => go("#ustawienia"), "sm")));
   if (activeSubjects().length && !curSchedule().length) out.push(item("calendar", "", "Ułóż plan zajęć", "Dzięki niemu nagrania przypiszą się same.", btn("Plan zajęć", () => go("#plan"), "sm")));
@@ -352,6 +478,7 @@ function subjectCard(s) {
 }
 
 function viewSubject(r) {
+  loadStudy();
   const s = subj(r.args[0]);
   if (!s) return h("div", { class: "page" }, emptyBox("book", "Nie ma takiego przedmiotu.", btn("Wróć do przedmiotów", () => go("#przedmioty"))));
   const kinds = kindsOf(s.id);
@@ -376,7 +503,7 @@ function viewSubject(r) {
   page.append(h("div", { class: "row between", style: "margin-bottom:22px" },
     formsBar(s, kind),
     h("div", { class: "row" },
-      btn("Rozmowa z Claude", () => openTerminal(s.id, kind), "", "chat", { title: "Otwiera okno rozmowy z Claude w folderze tych zajęć (widoczne też na telefonie)" }),
+      btn("Rozmowa z Claude", () => go(`#rozmowa/${s.id}/${kind}`), "", "chat", { title: "Rozmowa z Claude o tych zajęciach — zna nagrania i materiały" }),
       btn(fresh ? `Zrób lekcje (${fresh} nowe)` : "Zrób lekcje", () => lessonDialog(s.id, kind), "primary", "sparkles"))));
 
   const key = s.id + "/" + kind;
@@ -396,15 +523,71 @@ async function loadClass(key) {
     return true;
   } catch { return false; }
 }
+// ---------------------------------------------------------------- „Komplet”: wszystko z zajęć jest w StudyFlow → auto-lekcja
+const classMark = (sid, kind, day) => (S.data.class_marks || []).find((m) => m.subject === sid && m.kind === kind && m.date === day);
+function completeButton(s, kind, day) {
+  const sid = s.id || s;
+  const m = classMark(sid, kind, day);
+  const undo = () => api(`/api/class/${sid}/${kind}/complete`, "POST", { date: day, undo: true }).then(refresh);
+  if (!m) return btn("Komplet", () => completeDialog(sid, kind, day), "ghost sm", "check",
+    { title: "Wszystko z tych zajęć (nagranie, materiały) jest już w StudyFlow — zrób z tego lekcję automatycznie" });
+  const wrap = (...k) => h("span", { class: "mark-state" }, ...k);
+  if (m.state === "waiting") return wrap(h("span", { class: "pill acc", title: "Lekcja ruszy sama, gdy nagranie z tych zajęć zamieni się w tekst" }, icon("clock"), "Komplet · czeka na transkrypcję"), iconBtn("x", "Cofnij „Komplet”", undo));
+  if (m.state === "running") return wrap(h("span", { class: "pill acc" }, icon("loader", "spin"), "Claude robi lekcję…"));
+  if (m.state === "done") return wrap(h("span", { class: "pill ok" }, icon("check"), "Komplet · lekcja gotowa"),
+    m.lesson ? btn("Otwórz", () => go(readerHref(m.lesson)), "soft sm", "sparkles") : null);
+  if (m.state === "off") return wrap(h("span", { class: "pill ok", title: "Auto-lekcje są wyłączone w Ustawieniach → Automatyzacja" }, icon("check"), "Komplet"),
+    btn("Zrób lekcję", () => lessonDialog(sid, kind), "soft sm", "sparkles"), iconBtn("x", "Cofnij „Komplet”", undo));
+  return wrap(h("span", { class: "pill bad", title: m.error || "" }, icon("alert"), "Lekcja się nie udała"),
+    btn("Ponów", () => api(`/api/class/${sid}/${kind}/complete`, "POST", { date: day }).then(() => { toast("Próbuję jeszcze raz"); refresh(); }), "soft sm", "refresh"),
+    iconBtn("x", "Cofnij „Komplet”", undo));
+}
+async function completeDialog(sid, kind, day) {
+  const recs = S.data.recordings.filter((r) => r.subject === sid && r.kind === kind && (r.start || "").slice(0, 10) === day);
+  const key = sid + "/" + kind;
+  if (!classCache[key]) await loadClass(key);
+  const mats = (((classCache[key] || {}).data || {}).materials || []).filter((m) => m.session === day);
+  const auto = S.data.settings.auto_lessons !== false;
+  const li = (ic, text, pill) => h("div", { class: "row", style: "gap:8px" }, icon(ic, "faint"), h("span", { class: "grow" }, text), pill);
+  const pending = recs.some((r) => ["ready", "queued", "transcribing"].includes(r.status));
+  modal(h("h2", {}, `Komplet: ${subjName(sid)} · ${kindName(sid, kind)}, ${dayLabel(day)}`),
+    h("p", { class: "lead" }, auto
+      ? "Wszystko z tych zajęć jest już w StudyFlow? Claude zrobi z tego lekcję w tle, a gdy skończy, dostaniesz powiadomienie w rogu ekranu."
+      : "Oznaczysz zajęcia jako kompletne. Auto-lekcje są wyłączone (Ustawienia → Automatyzacja), więc lekcję zrobisz sam przyciskiem."),
+    h("div", { class: "card stack small", style: "gap:8px;margin-bottom:14px" },
+      recs.length ? recs.map((r) => li("mic", `Nagranie ${fmtTime(r.start)}${r.duration ? " · " + fmtDur(r.duration) : ""}`, statusPill(r))) : li("mic", "Brak nagrania z tego dnia", null),
+      mats.length ? mats.map((m) => li(MAT_TYPE[m.type] || "doc", m.name, null)) : li("doc", "Brak materiałów przypisanych do tych zajęć", null)),
+    pending && auto ? h("p", { class: "small muted" }, icon("clock"), " Nagranie nie ma jeszcze tekstu — lekcja ruszy sama po transkrypcji.") : [],
+    !recs.length && !mats.length ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, "Nie ma tu jeszcze niczego, z czego Claude mógłby zrobić lekcję.")) : [],
+    acts(btn("Anuluj", closeModal, "ghost"), btn(auto ? "Komplet — zrób lekcję" : "Oznacz jako komplet", async () => {
+      const r = await api(`/api/class/${sid}/${kind}/complete`, "POST", { date: day });
+      closeModal();
+      const st = r.mark && r.mark.state;
+      toast(st === "running" ? "Claude robi lekcję w tle — powiadomię Cię, gdy będzie gotowa." : st === "waiting" ? "Lekcja ruszy po transkrypcji nagrania." : st === "error" ? (r.mark.error || "Nie udało się") : "Zapisano", 7000);
+      refresh();
+    }, "primary", "check", { disabled: !recs.length && !mats.length ? true : null })));
+}
+
 function classCols(s, kind, d) {
-  const days = d.days.length ? d.days.map((day) => {
+  // dni z nagraniami/lekcjami + ostatnie zajęcia z planu (np. same materiały) — przy każdym „Komplet”
+  const known = new Set(d.days.map((x) => x.date));
+  const recent = (d.material_sessions || []).filter((x) => x <= S.today && daysUntil(x) >= -21 && !known.has(x));
+  const allDays = [...d.days, ...recent.map((x) => ({ date: x, recordings: [], lessons: [], planned: true }))].sort((a, b) => b.date.localeCompare(a.date));
+  const matsBy = {};
+  for (const m of d.materials || []) if (m.session) matsBy[m.session] = (matsBy[m.session] || 0) + 1;
+  const days = allDays.length ? allDays.map((day) => {
     const dd = parseISO(day.date);
+    const nm = matsBy[day.date];
     return h("div", { class: "day-block" },
       h("div", { class: "d" }, `${dd.getDate()} ${MONTHS[dd.getMonth()]}`, h("span", {}, WEEKDAYS[(dd.getDay() + 6) % 7])),
-      h("div", {},
+      h("div", { class: "grow" },
         day.recordings.map((r) => h("div", { class: "item" }, icon("mic", "faint"), h("span", {}, `${fmtTime(r.start)}${r.duration ? " · " + fmtDur(r.duration) : ""}`), statusPill(r),
           r.transcript_path ? btn("Transkrypcja", () => go(readerHref(r.transcript_path)), "soft sm", "doc") : null)),
-        day.lessons.map((l) => h("div", { class: "item" }, icon("sparkles", "faint"), h("a", { href: readerHref(l.path) }, l.title)))));
+        day.planned && !nm ? h("div", { class: "item small muted" }, icon("calendar", "faint"), "Zajęcia z planu — bez nagrania") : null,
+        nm ? h("div", { class: "item small muted" }, icon("folder", "faint"), h("a", { href: "#", onclick: (e) => { e.preventDefault(); localStorage.setItem("sf.matMode." + s.id + "/" + kind, "session"); matVDir[s.id + "/" + kind] = day.date; render(true); } },
+          plural(nm, "materiał", "materiały", "materiałów"))) : null,
+        day.lessons.map((l) => h("div", { class: "item" }, icon("sparkles", "faint"), h("a", { href: readerHref(l.path) }, l.title))),
+        day.date <= S.today ? h("div", { class: "item mark" }, completeButton(s, kind, day.date)) : null));
   }) : [emptyBox("mic", "Jeszcze nie ma nagrań z tych zajęć.")];
   const lessons = [...d.lessons].reverse();
   const evs = S.data.events.filter((e) => e.subject === s.id && e.date >= S.today).sort((a, b) => a.date.localeCompare(b.date));
@@ -420,7 +603,7 @@ function classCols(s, kind, d) {
     h("div", {},
       subjectPlanCard(s, kind),
       d.course && d.course.error ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, "Plan kursu (kurs.json) jest uszkodzony: " + d.course.error)) : null,
-      course ? [sec("Kurs", `${course.ready} z ${course.total}`), courseCard(s, kind, course)] : null,
+      course ? [sec("Kurs", [`${course.ready} z ${course.total}`, STUDY && STUDY.forms[s.id + "/" + kind] ? ` · nauka ${fmtSecs(STUDY.forms[s.id + "/" + kind])}` : ""].join("")), courseCard(s, kind, course)] : null,
       course && !other.length ? null : sec(course ? "Inne lekcje" : "Lekcje", other.length ? String(other.length) : null),
       course && !other.length ? null : h("div", { class: "card flush" }, other.length ? other.map((l) => lessonRow(l, false)) : emptyBox("sparkles", "Kliknij „Zrób lekcje”: Claude ułoży plan kursu i przygotuje pierwszą lekcję.")),
       d.refs.length ? [sec("Ściągi i słowniczek"), h("div", { class: "card flush" }, d.refs.map((l) => lessonRow(l, true)))] : null,
@@ -438,21 +621,190 @@ const MAT_TYPE = {
 };
 const OFFICE_TYPES = ["slides", "doc", "sheet"];
 const matApi = (sid, kind, what = "") => `/api/class/${encodeURIComponent(sid)}/${encodeURIComponent(kind)}/materials${what}`;
-function materialsSection(s, kind, d) {
-  const mats = d.materials || [];
-  const input = h("input", { type: "file", multiple: true, hidden: true, onchange: () => uploadMaterials(s.id, kind, input.files) });
-  const add = h("div", { class: "mat add" + (mats.length ? "" : " wide"), tabindex: 0, onclick: () => input.click(), onkeydown: (e) => e.key === "Enter" && input.click() },
-    h("div", { class: "thumb" }, icon("upload")),
-    h("div", { class: "meta" }, h("div", { class: "nm" }, "Dodaj materiały"),
-      h("div", { class: "small muted" }, mats.length ? "albo przeciągnij pliki tutaj" : "Slajdy, PDF-y, zdjęcia tablicy, notatki — przeciągnij tutaj. Claude użyje ich przy lekcjach.")));
-  const grid = h("div", { class: "mats" }, mats.map((m) => matTile(s, kind, m)), add, input);
-  grid.addEventListener("dragover", (e) => { e.preventDefault(); grid.classList.add("over"); });
-  grid.addEventListener("dragleave", (e) => { if (!grid.contains(e.relatedTarget)) grid.classList.remove("over"); });
-  grid.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); grid.classList.remove("over"); uploadMaterials(s.id, kind, e.dataTransfer.files); });
-  return [sec("Materiały", h("span", {}, mats.length ? plural(mats.length, "plik", "pliki", "plików") + " · " : "",
-    h("a", { href: "#", onclick: (e) => { e.preventDefault(); api("/api/open-folder", "POST", { which: "materials", subject: s.id, kind }); } }, "Otwórz folder"))), grid];
+// Materiały można rozkładać do folderów (np. laby: „Wejściówki”, „Protokoły”) — chodzi się po nich jak w Eksploratorze.
+const matDir = {};  // otwarty folder materiałów: "przedmiot/forma" → "Wejściówki/Lab 1" ("" = główny)
+const MAT_DRAG = "application/x-studyflow-material";
+const parentOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+const dragHas = (e, type) => [...(e.dataTransfer?.types || [])].includes(type);
+function matDropTarget(el, s, kind, path) {
+  // upuszczenie kafelka materiału = przeniesienie tutaj; upuszczenie plików z dysku = dodanie tutaj
+  el.addEventListener("dragover", (e) => { if (dragHas(e, MAT_DRAG) || dragHas(e, "Files")) { e.preventDefault(); e.stopPropagation(); el.classList.add("over"); } });
+  el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("over"); });
+  el.addEventListener("drop", (e) => {
+    el.classList.remove("over");
+    const name = e.dataTransfer.getData(MAT_DRAG);
+    if (name) { e.preventDefault(); e.stopPropagation(); moveMaterial(s, kind, name, path); }
+    else if (e.dataTransfer.files.length) { e.preventDefault(); e.stopPropagation(); uploadMaterials(s.id, kind, e.dataTransfer.files, path); }
+  });
 }
-function matTile(s, kind, m) {
+function openMatDir(s, kind, path) { matDir[s.id + "/" + kind] = path; render(true); }
+// Widok materiałów: prawdziwe foldery albo wirtualne „foldery” wg daty / wg zajęć (pliki zostają na miejscu)
+const MAT_MODES = { folders: "Foldery", date: "Wg daty", session: "Wg zajęć" };
+const matVDir = {};  // otwarty wirtualny folder: "przedmiot/forma" → dzień ("2026-03-12") albo "none"
+const matMode = (key) => { const m = localStorage.getItem("sf.matMode." + key); return MAT_MODES[m] ? m : "folders"; };
+function setMatMode(key, m) { localStorage.setItem("sf.matMode." + key, m); matVDir[key] = ""; render(true); }
+const dayLabel = (day) => { const d = parseISO(day); return `${WD_SHORT[(d.getDay() + 6) % 7]} ${shortDate(day)}${d.getFullYear() !== new Date().getFullYear() ? " " + d.getFullYear() : ""}`; };
+function vGroupLabel(s, kind, mode, g) {
+  if (g === "none") return mode === "session" ? "Bez zajęć" : "Bez daty";
+  return mode === "session" ? `${kindName(s.id, kind)} · ${dayLabel(g)}` : cap(plDate(g));
+}
+function materialsVirtual(s, kind, d, mode, all, key, upload) {
+  const field_ = mode === "session" ? "session" : "date";
+  const groups = {};
+  for (const m of all) (groups[m[field_] || "none"] = groups[m[field_] || "none"] || []).push(m);
+  const order = Object.keys(groups).sort((a, b) => (a === "none" ? 1 : b === "none" ? -1 : b.localeCompare(a)));
+  let g = matVDir[key] || "";
+  if (g && !groups[g]) g = matVDir[key] = "";
+  const open = (x) => { matVDir[key] = x; render(true); };
+  if (!g) {
+    const tiles = order.map((x) => {
+      const list = groups[x];
+      const types = [...new Set(list.map((m) => m.type))].slice(0, 3).map((t) => icon(MAT_TYPE[t] || "doc"));
+      return h("div", { class: "mat t-folder vfolder" + (x === "none" ? " none" : ""), tabindex: 0, title: vGroupLabel(s, kind, mode, x),
+        onclick: () => open(x), onkeydown: (e) => e.key === "Enter" && open(x) },
+        h("div", { class: "thumb" }, h("div", { class: "glyph" }, icon(mode === "session" ? "calendar" : "folder"), h("span", {}, x === "none" ? "—" : shortDate(x).toUpperCase()))),
+        h("div", { class: "meta" }, h("div", { class: "nm" }, vGroupLabel(s, kind, mode, x)),
+          h("div", { class: "small muted row", style: "gap:4px" }, plural(list.length, "plik", "pliki", "plików"), h("span", { class: "vtypes" }, types))));
+    });
+    return { crumbs: null, tiles: [...tiles, upload] };
+  }
+  const crumbs = h("div", { class: "mat-crumbs" },
+    iconBtn("back", "Wyżej", () => open("")),
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); open(""); } }, `Materiały ${MAT_MODES[mode].toLowerCase()}`),
+    h("span", { class: "sep" }, "›"), h("span", { class: "cur" }, vGroupLabel(s, kind, mode, g)),
+    h("span", { class: "grow" }),
+    mode === "session" && g !== "none" && typeof completeButton === "function" ? completeButton(s, kind, g) : null);
+  return { crumbs, tiles: [...groups[g].map((m) => matTile(s, kind, m, true)), upload] };
+}
+function assignDialog(s, kind, m) {
+  const d = (classCache[s.id + "/" + kind] || {}).data || {};
+  const sessions = [...(d.material_sessions || [])].filter((x) => x <= S.today || daysUntil(x) <= 14).reverse();
+  const opts = { "": `Automatycznie${m.date_src !== "manual" && m.session ? " (" + dayLabel(m.session) + ")" : ""}` };
+  for (const x of sessions.slice(0, 60)) opts[x] = `${kindName(s.id, kind)} · ${cap(plDate(x))}`;
+  if (m.date_src === "manual" && !opts[m.date]) opts[m.date] = cap(plDate(m.date));
+  const f = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    await api(matApi(s.id, kind, "/assign"), "POST", { name: m.name, date: f.date.value || null });
+    closeModal(); toast(f.date.value ? `Przypisano do zajęć: ${dayLabel(f.date.value)}` : "Przypisanie automatyczne");
+    if (await loadClass(s.id + "/" + kind)) render(true);
+  } },
+    field("Zajęcia", sel("date", opts, m.date_src === "manual" ? m.date : ""), "", "Automatycznie: zajęcia z dnia pliku albo ostatnie zajęcia w tygodniu przed nim."),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, icon("calendar"), "Zapisz")));
+  modal(h("h2", {}, `Do których zajęć należy „${m.name.split("/").pop()}”?`), f);
+}
+function materialsSection(s, kind, d) {
+  const key = s.id + "/" + kind;
+  const mode = matMode(key);
+  const folders = d.material_folders || [];
+  const all = d.materials || [];
+  let dir = matDir[key] || "";
+  if (dir && !folders.some((f) => f.name === dir)) dir = matDir[key] = ""; // folder zniknął (np. usunięty w Eksploratorze)
+  const mats = all.filter((m) => (m.dir || "") === dir);
+  const subs = folders.filter((f) => parentOf(f.name) === dir);
+  const empty = !mats.length && !subs.length;
+  const input = h("input", { type: "file", multiple: true, hidden: true, onchange: () => uploadMaterials(s.id, kind, input.files, dir) });
+  const add = h("div", { class: "mat add" + (empty ? " wide" : ""), tabindex: 0, onclick: () => input.click(), onkeydown: (e) => e.key === "Enter" && input.click() },
+    h("div", { class: "thumb" }, icon("upload")),
+    h("div", { class: "meta" }, h("div", { class: "nm" }, dir ? `Dodaj do „${dir.split("/").pop()}”` : "Dodaj materiały"),
+      h("div", { class: "small muted" }, !empty ? "albo przeciągnij pliki tutaj"
+        : dir ? "Folder jest pusty — przeciągnij tu pliki z dysku albo kafelki materiałów."
+          : "Slajdy, PDF-y, zdjęcia tablicy, notatki — przeciągnij tutaj. Claude użyje ich przy lekcjach.")));
+  const newFolder = h("div", { class: "mat add folder-new", tabindex: 0, title: "Nowy folder, np. „Wejściówki” albo „Protokoły”",
+    onclick: () => folderDialog(s, kind, dir), onkeydown: (e) => e.key === "Enter" && folderDialog(s, kind, dir) },
+    h("div", { class: "thumb" }, icon("folder")),
+    h("div", { class: "meta" }, h("div", { class: "nm" }, "Nowy folder"), h("div", { class: "small muted" }, "do porządkowania materiałów")));
+  const virtual = mode !== "folders" && all.length ? materialsVirtual(s, kind, d, mode, all, key, add) : null;
+  const grid = virtual ? h("div", { class: "mats" }, virtual.tiles, input)
+    : h("div", { class: "mats" }, subs.map((f) => folderTile(s, kind, f)), mats.map((m) => matTile(s, kind, m)), add, newFolder, input);
+  grid.addEventListener("dragover", (e) => { if (dragHas(e, "Files")) { e.preventDefault(); grid.classList.add("over"); } });
+  grid.addEventListener("dragleave", (e) => { if (!grid.contains(e.relatedTarget)) grid.classList.remove("over"); });
+  grid.addEventListener("drop", (e) => {
+    grid.classList.remove("over");
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault(); e.stopPropagation(); uploadMaterials(s.id, kind, e.dataTransfer.files, dir);
+  });
+  let crumbs = virtual ? virtual.crumbs : null;
+  if (dir && !virtual) { // ścieżka: Materiały › Laby › Wejściówki — klik otwiera, upuszczenie kafelka przenosi wyżej
+    const parts = dir.split("/");
+    const crumb = (label, path, last) => {
+      const el = h(last ? "span" : "a", last ? { class: "cur" } : { href: "#", onclick: (e) => { e.preventDefault(); openMatDir(s, kind, path); } }, label);
+      if (!last) matDropTarget(el, s, kind, path);
+      return el;
+    };
+    crumbs = h("div", { class: "mat-crumbs" },
+      iconBtn("back", "Wyżej", () => openMatDir(s, kind, parentOf(dir))),
+      crumb("Materiały", "", false), parts.map((p, i) => [h("span", { class: "sep" }, "›"), crumb(p, parts.slice(0, i + 1).join("/"), i === parts.length - 1)]));
+  }
+  const modes = all.length ? h("div", { class: "seg sm mat-modes" }, Object.entries(MAT_MODES).map(([m, label]) =>
+    h("button", { type: "button", class: m === mode ? "on" : "", onclick: () => setMatMode(key, m) }, label))) : null;
+  return [sec("Materiały", h("span", {}, modes, " ", all.length ? plural(all.length, "plik", "pliki", "plików") + " · " : "",
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); api("/api/open-folder", "POST", { which: "materials", subject: s.id, kind, dir }); } }, "Otwórz folder"))), crumbs, grid];
+}
+function folderTile(s, kind, f) {
+  const name = f.name.split("/").pop();
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  const open = () => openMatDir(s, kind, f.name);
+  const el = h("div", { class: "mat t-folder", title: f.name, tabindex: 0, draggable: "true", onclick: open, onkeydown: (e) => e.key === "Enter" && open(),
+    ondragstart: (e) => { e.dataTransfer.setData(MAT_DRAG, f.name); e.dataTransfer.effectAllowed = "move"; } },
+    h("div", { class: "thumb" }, h("div", { class: "glyph" }, icon("folder"), h("span", {}, "FOLDER"))),
+    h("div", { class: "meta" }, h("div", { class: "nm" }, name),
+      h("div", { class: "small muted" }, f.files ? plural(f.files, "plik", "pliki", "plików") : "pusty")),
+    h("div", { class: "mat-acts" },
+      iconBtn("move", "Przenieś do innego folderu", stop(() => moveDialog(s, kind, { name: f.name, folder: true }))),
+      iconBtn("edit", "Zmień nazwę", stop(() => renameDialog(s, kind, { name: f.name, folder: true }))),
+      iconBtn("trash", "Usuń folder", stop(() => delMaterial(s, kind, { name: f.name, folder: true, files: f.files })), "danger")));
+  matDropTarget(el, s, kind, f.name);
+  return el;
+}
+function folderDialog(s, kind, parent) {
+  const f = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    const r = await api(matApi(s.id, kind, "/folder"), "POST", { parent, name: f.name.value });
+    closeModal(); await loadClass(s.id + "/" + kind); openMatDir(s, kind, r.name);
+  } },
+    field("Nazwa folderu", h("input", { name: "name", required: true, placeholder: "np. Wejściówki, Protokoły, Kolokwium 1" }), "",
+      parent ? `Powstanie w „${parent}”.` : "Pliki przeniesiesz do niego przeciągnięciem albo przyciskiem „Przenieś”."),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, icon("folder"), "Utwórz")));
+  modal(h("h2", {}, "Nowy folder"), f);
+}
+function renameDialog(s, kind, item) {
+  const cur = item.name.split("/").pop();
+  const f = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    await api(matApi(s.id, kind, "/rename"), "POST", { name: item.name, new: f.name.value });
+    closeModal(); if (await loadClass(s.id + "/" + kind)) render(true);
+  } },
+    field(item.folder ? "Nazwa folderu" : "Nazwa pliku", h("input", { name: "name", required: true, value: cur })),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, "Zmień nazwę")));
+  modal(h("h2", {}, item.folder ? "Zmień nazwę folderu" : "Zmień nazwę pliku"), f);
+}
+function moveDialog(s, kind, item) {
+  const d = (classCache[s.id + "/" + kind] || {}).data || {};
+  const from = parentOf(item.name);
+  const opts = { "": "Materiały (główny folder)" };
+  for (const fo of d.material_folders || []) {
+    if (item.folder && (fo.name === item.name || fo.name.startsWith(item.name + "/"))) continue; // nie do siebie samego
+    opts[fo.name] = "Materiały › " + fo.name.split("/").join(" › ");
+  }
+  const f = h("form", { class: "stack", onsubmit: async (e) => {
+    e.preventDefault();
+    let to = f.to.value;
+    if (f.fresh.value.trim()) to = (await api(matApi(s.id, kind, "/folder"), "POST", { parent: to, name: f.fresh.value })).name;
+    closeModal(); await moveMaterial(s, kind, item.name, to);
+  } },
+    field("Przenieś do", sel("to", opts, from)),
+    field("albo do nowego folderu w nim (opcjonalnie)", h("input", { name: "fresh", placeholder: "np. Wejściówki" })),
+    acts(btn("Anuluj", closeModal, "ghost"), h("button", { type: "submit", class: "btn primary" }, icon("move"), "Przenieś")));
+  modal(h("h2", {}, `Przenieś „${item.name.split("/").pop()}”`), f);
+}
+async function moveMaterial(s, kind, name, to) {
+  if (parentOf(name) === to || name === to) return;
+  const r = await api(matApi(s.id, kind, "/move"), "POST", { name, to });
+  toast(`Przeniesiono do: ${to || "Materiały"}`, 3000);
+  if (await loadClass(s.id + "/" + kind)) render(true);
+  return r;
+}
+function matTile(s, kind, m, virtual = false) {
   const parts = m.name.split("/");
   const file = parts.pop();
   const openSys = (reveal) => api(matApi(s.id, kind, "/open"), "POST", { name: m.name, reveal });
@@ -462,28 +814,38 @@ function matTile(s, kind, m) {
     : h("div", { class: "glyph" }, icon(MAT_TYPE[m.type] || "doc"), h("span", {}, m.ext.toUpperCase() || "PLIK"));
   const unread = OFFICE_TYPES.includes(m.type) && !m.text_path;
   const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
-  return h("div", { class: `mat t-${m.type}`, title: m.name, tabindex: 0, onclick: open, onkeydown: (e) => e.key === "Enter" && open() },
+  return h("div", { class: `mat t-${m.type}`, title: m.name, tabindex: 0, draggable: "true", onclick: open, onkeydown: (e) => e.key === "Enter" && open(),
+    ondragstart: (e) => { e.dataTransfer.setData(MAT_DRAG, m.name); e.dataTransfer.effectAllowed = "move"; } },
     h("div", { class: "thumb" }, thumb),
     h("div", { class: "meta" },
       h("div", { class: "nm" }, file),
-      h("div", { class: "small muted" }, [parts.join("/") || null, fmtSize(m.size), shortDate(m.mtime)].filter(Boolean).join(" · ")),
+      h("div", { class: "small muted" }, [fmtSize(m.size), shortDate(m.date || m.mtime)].filter(Boolean).join(" · ")),
+      virtual && m.dir ? h("span", { class: "pill", title: "Folder: " + m.dir }, icon("folder"), m.dir.split("/").pop()) : null,
       unread ? h("span", { class: "pill warn", title: "Claude nie czyta starych plików Office (.ppt, .doc, .xls). Zapisz jako PDF albo .pptx/.docx." }, "Claude nie przeczyta") : null),
     h("div", { class: "mat-acts" },
       iconBtn("external", "Otwórz w programie (np. PowerPoint, Word)", stop(() => openSys(false))),
-      iconBtn("folder", "Pokaż w folderze", stop(() => openSys(true))),
+      iconBtn("open", "Pokaż w Eksploratorze", stop(() => openSys(true))),
+      iconBtn("calendar", "Przypisz do zajęć", stop(() => assignDialog(s, kind, m))),
+      iconBtn("move", "Przenieś do folderu", stop(() => moveDialog(s, kind, m))),
+      iconBtn("edit", "Zmień nazwę", stop(() => renameDialog(s, kind, m))),
       iconBtn("trash", "Usuń", stop(() => delMaterial(s, kind, m)), "danger")));
 }
-async function uploadMaterials(sid, kind, files) {
+async function uploadMaterials(sid, kind, files, dir = "") {
   if (!files || !files.length) return;
   const fd = new FormData();
   for (const f of files) fd.append("files", f, f.name);
+  fd.append("dir", dir);
+  fd.append("mtimes", JSON.stringify([...files].map((f) => f.lastModified || null))); // data pliku z dysku → grupowanie wg daty
   toast(`Dodaję ${plural(files.length, "materiał", "materiały", "materiałów")}…`, 60000);
   const r = await api(matApi(sid, kind), "POST", fd);
-  toast(`Dodano ${plural(r.saved.length, "materiał", "materiały", "materiałów")} do: ${subjName(sid)} · ${kindName(sid, kind)}`, 5000);
+  toast(`Dodano ${plural(r.saved.length, "materiał", "materiały", "materiałów")} do: ${subjName(sid)} · ${kindName(sid, kind)}${dir ? " › " + dir.split("/").join(" › ") : ""}`, 5000);
   if (await loadClass(sid + "/" + kind)) render(true);
 }
 async function delMaterial(s, kind, m) {
-  if (!(await ask("Usunąć materiał?", `„${m.name}” zniknie z listy. Plik nie jest kasowany na stałe — trafi do kosza StudyFlow (folder .studyflow/kosz).`, "Usuń", true))) return;
+  const ok = m.folder
+    ? await ask("Usunąć folder?", `Folder „${m.name}”${m.files ? " razem z " + plural(m.files, "plikiem", "plikami", "plikami") : ""} zniknie z listy. Nic nie jest kasowane na stałe — trafi do kosza StudyFlow (folder .studyflow/kosz).`, "Usuń folder", true)
+    : await ask("Usunąć materiał?", `„${m.name}” zniknie z listy. Plik nie jest kasowany na stałe — trafi do kosza StudyFlow (folder .studyflow/kosz).`, "Usuń", true);
+  if (!ok) return;
   await api(matApi(s.id, kind, "/delete"), "POST", { name: m.name });
   if (await loadClass(s.id + "/" + kind)) render(true);
 }
@@ -499,13 +861,68 @@ function viewReader(r) {
   const title = h("span", { class: "title" }, "");
   const frame = h("iframe", { src, title: "Strona nauki" });
   frame.addEventListener("load", () => { try { title.textContent = frame.contentDocument.title || ""; } catch { /* inna domena */ } });
+  readerTimer(frame);
+  const curPath = () => { try { const p = frame.contentWindow.location.pathname; if (p.startsWith("/nauka/")) return decodeURIComponent(p.slice(7)); } catch { /* */ } return path; };
+  const ownWindow = async () => {
+    const r = await api("/api/window/site", "POST", { path: curPath() });
+    if (!r.ok) window.open(r.url, "_blank");
+    if (history.length > 1) history.back(); else go("#dzis");
+  };
   return h("div", { class: "page wide" }, h("div", { class: "reader" },
     h("div", { class: "bar" },
       btn("Wróć", () => (history.length > 1 ? history.back() : go("#dzis")), "ghost sm", "back"),
       title, h("span", { class: "grow" }),
       btn("Odśwież", () => frame.contentWindow.location.reload(), "ghost sm", "refresh"),
+      btn("Osobne okno", ownWindow, "ghost sm", "layers", { title: "Otwórz stronę nauki w osobnym oknie — panel zostaje obok" }),
       h("a", { class: "btn ghost sm", href: src, target: "_blank", rel: "noopener", title: "Otwórz w przeglądarce (np. do druku)" }, icon("external"), "W przeglądarce")),
     frame));
+}
+
+// Czas nauki dla PDF-ów, zdjęć i innych plików w czytniku (strony HTML liczą się same przez _assets/czas.js)
+function readerTimer(frame) {
+  let acc = 0, last = Date.now(), lastAct = Date.now();
+  const act = () => { lastAct = Date.now(); };
+  ["mousemove", "keydown", "wheel", "mousedown"].forEach((e) => document.addEventListener(e, act, { passive: true }));
+  window.addEventListener("blur", act);  // klik w PDF przenosi fokus do ramki — to też aktywność
+  const flush = () => {
+    const sec_ = Math.round(acc / 1000); acc = 0;
+    let p = null; try { p = decodeURIComponent(frame.contentWindow.location.pathname.slice(7)); } catch { /* */ }
+    if (sec_ >= 1 && p) navigator.sendBeacon("/api/study-time", new Blob([JSON.stringify({ path: p, seconds: sec_ })], { type: "application/json" }));
+  };
+  let n = 0;
+  const t = setInterval(() => {
+    const now = Date.now();
+    if (!document.body.contains(frame)) { flush(); clearInterval(t); return; }
+    let self = false; try { self = !!frame.contentWindow.__sfTime; } catch { /* */ }
+    if (!self && document.visibilityState === "visible" && document.hasFocus() && now - lastAct < 10 * 60000) acc += Math.min(now - last, 10000);
+    last = now;
+    if (++n % 6 === 0) flush();
+  }, 5000);
+}
+
+// Czas nauki — podsumowanie z /api/study-time/summary (odświeżane co najwyżej raz na minutę)
+let STUDY = null, studyAt = 0;
+function loadStudy() {
+  if (Date.now() - studyAt < 60000) return;
+  studyAt = Date.now();
+  api("/api/study-time/summary?days=14").then((r) => { const changed = JSON.stringify(r) !== JSON.stringify(STUDY); STUDY = r; if (changed) { rendered.sig = null; render(); } }).catch(() => {});
+}
+function studyCard() {
+  loadStudy();
+  const st = STUDY;
+  if (!st) return h("div", { class: "card small muted" }, "Wczytuję…");
+  if (!st.total) return h("div", { class: "card small muted" }, icon("clock"), " Tu zobaczysz, ile czasu uczysz się na stronie nauki. Liczy się tylko aktywny czas w aplikacji.");
+  const week = st.daily.slice(-7), max = Math.max(60, ...week.map((d) => d.secs));
+  const bars = h("div", { class: "study-bars" }, week.map((d) => h("div", { class: "b" + (d.date === S.today ? " today" : ""), title: `${cap(plDate(d.date))}: ${d.secs ? fmtSecs(d.secs) : "—"}` },
+    h("i", { style: { height: `${Math.max(d.secs ? 6 : 2, Math.round((d.secs / max) * 100))}%` } }), h("span", {}, WD_SHORT[(parseISO(d.date).getDay() + 6) % 7]))));
+  const subjects = st.subjects.slice(0, 4).map((x) => h("div", { class: "study-subj" }, h("span", { class: "dot", style: { background: subjColor(x.id) } }), h("span", { class: "grow" }, x.name), h("b", {}, fmtSecs(x.secs))));
+  return h("div", { class: "card study" },
+    h("div", { class: "study-nums" },
+      h("div", {}, h("b", {}, st.today ? fmtSecs(st.today) : "0 min"), h("span", {}, "dziś")),
+      h("div", {}, h("b", {}, fmtSecs(st.week) || "0 min"), h("span", {}, "ostatnie 7 dni"))),
+    bars, subjects.length ? h("div", { class: "study-list" }, subjects) : null,
+    st.top_week.length ? h("details", { class: "adv" }, h("summary", {}, "Najdłużej czytane w tym tygodniu"),
+      h("div", { class: "study-list" }, st.top_week.slice(0, 6).map((x) => h("a", { class: "study-subj", href: readerHref(x.path) }, h("span", { class: "grow" }, x.title), h("b", {}, fmtSecs(x.secs)))))) : null);
 }
 
 // ================================================================= NAGRANIA
@@ -566,6 +983,7 @@ function recRow(r) {
     h("div", { class: "grow" },
       h("div", { style: "font-weight:560" }, `${subjName(r.subject)}${r.kind && r.kind !== DEFAULT_FORM ? " · " + kindName(r.subject, r.kind) : ""}`),
       h("div", { class: "small muted" }, [r.start ? `${cap(plDate(r.start))}, ${fmtTime(r.start)}` : null, fmtDur(r.duration), r.speakers ? plural(r.speakers, "mówca", "mówców", "mówców") : null].filter(Boolean).join(" · ")),
+      r.timings && r.status === "done" ? h("div", { class: "small faint", title: (r.timings.phases || []).map((p) => `${p.name}: ${fmtSecs(p.secs)}`).join("\n") }, icon("clock"), " ", timingText(r.timings, "Transkrypcja trwała")) : null,
       r.error ? h("div", { class: "small", style: "color:var(--bad);margin-top:2px" }, r.error) : null),
     statusPill(r),
     h("div", { class: "acts" },
@@ -625,7 +1043,7 @@ function semesterCard() {
 }
 
 // ================================================================= USTAWIENIA
-function viewSettings() {
+function viewSettings(r) {
   const page = h("div", { class: "page" }, head("Ustawienia"));
   const section = (ic, title, desc, ...content) => h("div", { class: "set" },
     h("div", {}, h("h3", { class: "row", style: "gap:8px" }, icon(ic), title), h("p", {}, desc)), h("div", {}, content));
@@ -651,6 +1069,7 @@ function viewSettings() {
   page.append(section("users", ["Kto mówi", h("button", { class: "help-btn", type: "button", title: "Jak to zrobić? (krok po kroku)",
     onclick: () => helpDialog("whisper", "diarize") }, "?")], "Oddziela wypowiedzi prowadzącego od pytań i komentarzy studentów.", speakersCard()));
   page.append(section("sparkles", ["Claude", helpBtn("claude")], "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
+  page.append(section("sparkles", ["Automatyzacja", helpBtn("auto")], "Lekcje, które robią się same, i powiadomienia w rogu ekranu — także gdy pracujesz w innym programie.", automationCard()));
   page.append(section("phone", "Telefon i Tailnet", "Co ma się samo włączać przy otwarciu tego projektu. Domyślnie nic — samo otwarcie aplikacji nie zużywa tokenów Claude.", remoteCard()));
 
   page.append(section("calendar", "Semestr", "Na koniec semestru zmienia się plan: część przedmiotów przechodzi dalej, reszta trafia do archiwum.", semesterSettingsCard()));
@@ -665,9 +1084,103 @@ function viewSettings() {
     h("div", { class: "row" }, h("button", { class: "btn sm" }, "Zapisz"), btn("Otwórz folder", () => api("/api/open-folder", "POST", {}), "ghost sm", "folder"),
       btn("Inne projekty…", () => api("/api/launcher", "POST").then(() => toast("Otwieram listę projektów…")), "ghost sm", "layers")));
   page.append(section("folder", "Projekt", "Ten projekt to niezależny folder z całą nauką (wszystkie semestry). Inne projekty (np. drugi kierunek) otwierasz w osobnych oknach.", h("div", { class: "card" }, df)));
+  page.append(section("clock", "Historia zadań", "Co StudyFlow robił i ile to trwało: pobieranie, transkrypcje, lekcje Claude.", historyCard()));
   page.append(section("refresh", "Kopie zapasowe", "Robią się same: raz dziennie i zawsze przed aktualizacją StudyFlow. Leżą poza folderem aplikacji, więc aktualizacja ich nie usunie.", backupsCard()));
+  const about = section("info", "O programie", "Wersja, aktualizacje i licencje.", aboutCard());
+  about.dataset.anchor = "o-programie"; // #ustawienia/o-programie (np. klik w powiadomienie o aktualizacji)
+  page.append(about);
   page.append(h("p", { class: "small faint", style: "text-align:center;margin-top:30px" }, `StudyFlow ${S.version} · działa lokalnie na tym komputerze`));
   return page;
+}
+// Ustawienia → O programie: wersja, aktualizacja z GitHuba (updates.py), licencje
+function agoText(ts) {
+  if (!ts) return "jeszcze nie sprawdzano";
+  const min = Math.round((Date.now() / 1000 - ts) / 60);
+  return min < 1 ? "przed chwilą" : min < 60 ? `${min} min temu` : min < 48 * 60 ? `${Math.round(min / 60)} godz. temu` : `${Math.round(min / 1440)} dni temu`;
+}
+async function licenseDialog(which) {
+  let r;
+  try { r = await api("/api/licenses/" + which); } catch { return; }
+  const body = h("div", { class: "md" });
+  body.innerHTML = r.name.endsWith(".md") ? md(r.text) : `<pre>${escHtml(r.text)}</pre>`;
+  modal(h("h2", {}, which === "license" ? "Licencja StudyFlow (MIT)" : "Licencje innych części"), body, acts(btn("Zamknij", closeModal, "primary")));
+}
+async function startUpdate(u) {
+  if (!(await ask(`Zaktualizować do ${u.latest}?`,
+    "StudyFlow pobierze instalator z GitHuba, sprawdzi jego sumę kontrolną i zainstaluje nową wersję. Na chwilę się zamknie i sam uruchomi ponownie. Trwające transkrypcje i lekcje zostaną przerwane — projekty, nagrania i ustawienia zostają.",
+    "Zaktualizuj"))) return;
+  try { await api("/api/update", "POST", { action: "install" }); } catch { /* api() pokazał powód */ }
+  refresh();
+}
+function aboutCard() {
+  const u = S.update || {};
+  const inst = u.install || {};
+  let row;
+  if (inst.phase === "download") row = statusRow(true, `Pobieram StudyFlow ${u.latest}… ${Math.round((inst.progress || 0) * 100)}%`, "Z oficjalnego wydania na GitHubie.", "loader");
+  else if (inst.phase === "starting") row = statusRow(true, "Uruchamiam instalator…", "StudyFlow zaraz się zamknie i uruchomi w nowej wersji.", "loader");
+  else if (inst.phase === "error") row = statusRow(false, "Aktualizacja się nie udała", inst.error);
+  else if (u.available) row = statusRow(false, `Jest nowa wersja: ${u.latest}`, `Masz ${u.current}.` + (u.setup ? "" : " Ta kopia nie pochodzi z instalatora — zaktualizuj ją ręcznie (strona wydania)."), "download");
+  else row = statusRow(true, `StudyFlow ${u.current || S.version}`, u.error || (u.checked_at ? `Masz najnowszą wersję · sprawdzono ${agoText(u.checked_at)}` : "Jeszcze nie sprawdzano aktualizacji"));
+  const busy = ["download", "starting"].includes(inst.phase);
+  const notes = u.notes ? h("div", { class: "md" }) : null;
+  if (notes) notes.innerHTML = md(u.notes);
+  const f = h("form", { class: "form", "data-autosave": "", onsubmit: (e) => e.preventDefault() },
+    h("div", { class: "wide" }, toggle("check_updates", u.auto !== false, "Sprawdzaj aktualizacje raz dziennie",
+      "Pyta tylko GitHuba o numer najnowszej wersji — bez żadnych danych o Tobie. Niczego nie instaluje bez Twojego kliknięcia.")));
+  f.check_updates.addEventListener("change", async () => { await api("/api/update", "POST", { auto: f.check_updates.checked }); toast("Zapisano"); refresh(); });
+  return h("div", { class: "card stack" }, row,
+    h("div", { class: "row" },
+      u.can_install && !busy ? btn(`Zaktualizuj do ${u.latest}`, () => startUpdate(u), "primary sm", "download") : null,
+      u.available && !u.setup ? h("a", { class: "btn primary sm", href: u.url, target: "_blank", rel: "noopener" }, icon("external"), "Strona wydania") : null,
+      busy ? null : btn("Sprawdź teraz", async (e) => { e.target.disabled = true;
+        const r = await api("/api/update", "POST", { action: "check" }).catch(() => null);
+        toast(!r ? "Nie udało się sprawdzić" : r.error || (r.available ? `Jest nowa wersja ${r.latest}` : "Masz najnowszą wersję"), 5000); refresh(); }, "ghost sm", "refresh")),
+    notes ? h("details", { class: "adv", open: u.available || null }, h("summary", {}, u.available ? `Co nowego w ${u.latest}` : `Co nowego w ${u.current}`), notes) : null,
+    f,
+    h("div", { class: "row small" },
+      h("a", { href: "#", onclick: (e) => { e.preventDefault(); licenseDialog("license"); } }, "Licencja (MIT)"), " · ",
+      h("a", { href: "#", onclick: (e) => { e.preventDefault(); licenseDialog("notices"); } }, "Licencje innych części"), " · ",
+      ext("https://github.com/stasiron/StudyFlow", "Kod na GitHubie")),
+    h("p", { class: "small faint", style: "margin:0" }, "StudyFlow nie jest produktem Anthropic ani nie jest z nim powiązany. „Claude” i „Claude Code” to znaki towarowe Anthropic."));
+}
+function automationCard() {
+  const st = S.data.settings;
+  const f = h("form", { class: "form", "data-autosave": "", onsubmit: (e) => e.preventDefault() },
+    h("div", { class: "wide" }, toggle("auto_lessons", st.auto_lessons !== false, "Auto-lekcje po „Komplet”",
+      "Gdy przy zajęciach klikniesz „Komplet” (nagranie i materiały są już dodane), Claude sam zrobi z nich lekcję. Korzysta z limitu Twojej subskrypcji Claude.")),
+    h("div", { class: "wide" }, toggle("notifications", st.notifications !== false, "Powiadomienia Windows",
+      "„Lekcja gotowa”, „Transkrypcja gotowa” w prawym dolnym rogu ekranu, gdy StudyFlow nie jest na wierzchu. Klik otwiera lekcję.")),
+    h("div", { class: "wide" }, toggle("keep_in_tray", st.keep_in_tray !== false, "Po zamknięciu okna działaj w tle",
+      "Zamknięcie okna chowa StudyFlow do zasobnika (ikona przy zegarze) — transkrypcje i auto-lekcje robią się dalej. Pełne wyjście: prawy przycisk na ikonie → Zakończ.")));
+  for (const name of ["auto_lessons", "notifications", "keep_in_tray"]) {
+    f[name].addEventListener("change", async () => { await api("/api/settings", "POST", { [name]: f[name].checked }); toast("Zapisano"); refresh(); });
+  }
+  return h("div", { class: "card" }, f);
+}
+// Ustawienia → Historia zadań (z pliku .studyflow/historia_zadan.jsonl — przetrwa restart)
+let historyData = null;
+function historyCard() {
+  const card = h("div", { class: "card flush hist" }, h("div", { class: "small muted", style: "padding:14px" }, "Wczytuję…"));
+  const show = (list) => {
+    if (!list.length) { card.replaceChildren(emptyBox("clock", "Jeszcze nic się nie wydarzyło.")); return; }
+    const sums = {};
+    for (const j of list) if (j.status === "done" && j.timings && j.timings.took) { const k = j.kind; sums[k] = sums[k] || { n: 0, s: 0 }; sums[k].n++; sums[k].s += j.timings.took; }
+    const avg = Object.entries(sums).map(([k, v]) => h("span", { class: "pill" }, `${(JOB_KIND[k] || [k])[0]}: śr. ${fmtSecs(v.s / v.n)}`));
+    const rows = list.slice(0, 40).map((j) => {
+      const [label, ic] = JOB_KIND[j.kind] || ["Zadanie", "info"];
+      const t = j.timings || {};
+      return h("div", { class: "rec", style: "cursor:pointer", onclick: () => jobDialog(j.id) },
+        icon(j.status === "error" ? "alert" : j.status === "cancelled" ? "x" : ic),
+        h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, j.title),
+          h("div", { class: "small muted" }, [j.started ? fmtTs(j.started) : fmtTs(j.created), t.wait >= 30 ? `w kolejce ${fmtSecs(t.wait)}` : null,
+            (t.phases || []).filter((p) => p.secs >= 1).slice(0, 4).map((p) => `${p.name} ${fmtSecs(p.secs)}`).join(", ") || null].filter(Boolean).join(" · "))),
+        h("span", { class: "pill " + ({ done: "ok", error: "bad", cancelled: "" }[j.status] || "") }, j.status === "done" ? fmtSecs(t.took) : ({ error: "błąd", cancelled: "anulowano" }[j.status] || j.status)));
+    });
+    card.replaceChildren(avg.length ? h("div", { class: "row wrap", style: "padding:12px 14px;gap:6px" }, avg) : null, ...rows);
+  };
+  if (historyData) show(historyData);
+  api("/api/jobs/history?limit=300").then((r) => { historyData = r.jobs; show(r.jobs); }).catch(() => {});
+  return card;
 }
 function semesterSettingsCard() {
   const sem = S.data.semester, hist = S.data.semesters || [];
@@ -837,6 +1350,18 @@ function copyCode(code) {
     btn("Kopiuj", (e) => { navigator.clipboard.writeText(code); e.currentTarget.textContent = "Skopiowano"; }, "ghost sm"));
 }
 const HELP = {
+  auto: () => ({
+    title: "Jak działa „Komplet” i lekcje, które robią się same",
+    intro: "Oznaczasz dzień zajęć jako „Komplet”, gdy wrzuciłeś już wszystko, co z nich masz (nagranie, slajdy, zdjęcia tablicy). Dalej StudyFlow działa sam — możesz w tym czasie robić coś innego, nawet zamknąć okno.",
+    steps: [
+      { t: ["Wejdź w przedmiot i wybierz formę zajęć (np. Wykład). Przy dniu zajęć kliknij ", kbd("Komplet"), ". Ten sam przycisk znajdziesz na „Dziś” (lista „Do zrobienia”) i w materiałach w widoku ", kbd("Wg zajęć"), "."] },
+      { t: ["Okno pokaże, co wejdzie do lekcji: nagrania i materiały z tego dnia. Kliknij ", kbd("Komplet — zrób lekcję"), "."] },
+      { t: ["Jeśli nagranie nie jest jeszcze zamienione na tekst, StudyFlow poczeka na transkrypcję (", kbd("Komplet · czeka na transkrypcję"), "). Potem Claude robi lekcję (", kbd("Claude robi lekcję…"), ") — zwykle kilka minut."] },
+      { t: ["Gdy lekcja jest gotowa, w prawym dolnym rogu ekranu pojawi się powiadomienie Windows — kliknij je, żeby otworzyć lekcję. Przy dniu zajęć zobaczysz ", kbd("Komplet · lekcja gotowa"), "."] },
+      { t: ["Zamknięcie okna chowa StudyFlow do zasobnika (ikona przy zegarze, czasem pod strzałką ", kbd("^"), "). Kliknij ikonę, żeby wrócić; ", kbd("Zakończ StudyFlow"), " w jej menu zamyka aplikację całkiem."] },
+    ],
+    note: "Poniżej możesz wyłączyć auto-lekcje (Komplet zostanie tylko znacznikiem), powiadomienia albo działanie w tle. Powiadomień nie widać? Sprawdź Ustawienia Windows → System → Powiadomienia (StudyFlow i tryb „Nie przeszkadzać”).",
+  }),
   whisper: () => ({
     title: "Jak zainstalować rozpoznawanie mowy (Whisper)",
     intro: "Whisper zamienia nagrania zajęć na tekst — na tym komputerze, nagrania nie wychodzą do internetu. Instalujesz raz: silnik i jeden model mowy. Potrzebujesz ok. 10 GB wolnego miejsca i internetu na czas pobierania.",
@@ -941,7 +1466,8 @@ function courseCard(s, kind, course) {
     const st = COURSE_STATE[l.state];
     const text = h("div", { class: "grow" },
       h("div", { style: "font-weight:560" }, `${l.n}. ${l.title}`),
-      l.goal || l.time ? h("div", { class: "small muted" }, [l.goal, l.time].filter(Boolean).join(" · ")) : null);
+      l.goal || l.time || (l.path && STUDY && STUDY.paths[l.path]) ? h("div", { class: "small muted" }, [l.goal, l.time,
+        l.path && STUDY && STUDY.paths[l.path] ? `uczysz się ${fmtSecs(STUDY.paths[l.path])}` : null].filter(Boolean).join(" · ")) : null);
     if (l.path) {
       rows.push(h("div", { class: "lesson", onclick: () => go(readerHref(l.path)) },
         h("div", { class: "ic" }, icon(l.state === "done" ? "check" : "sparkles")), text,
@@ -1005,28 +1531,36 @@ function remoteCard() {
     h("div", { class: "row wide" },
       btn("Otwórz rozmowę teraz", () => api("/api/claude/chat", "POST").then((r) => toast(`Otworzyłem rozmowę „${r.name}” — na telefonie: Claude → Code`, 7000)), "sm", "chat"),
       btn("Claude na telefonie…", phoneDialog, "ghost sm", "phone")),
-    h("div", { class: "wide" }, toggle("tailnet_site", !!st.tailnet_site, "Udostępniaj stronę nauki w Tailnet",
-      "Spis treści, przedmioty, lekcje i materiały otworzysz na telefonie przez Tailscale — tylko na Twoich urządzeniach, nie w internecie. Włącza się przy każdym otwarciu projektu, działa, dopóki okno jest otwarte.")));
-  f.tailnet_site.addEventListener("change", async (e) => {
-    await api("/api/settings", "POST", { tailnet_site: e.target.checked });
-    await api(e.target.checked ? "/api/tailnet/start" : "/api/tailnet/stop", "POST");
+    h("div", { class: "wide" }, toggle("tailnet_panel", !!st.tailnet_panel, "Panel sterowania w Tailnet",
+      "Strona na telefon z listą przedmiotów i form zajęć: przycisk „Obudź” otwiera na komputerze rozmowę Claude z Remote Control dla wybranego przedmiotu albo zajęć. Tylko dla Ciebie (Twoje konto Tailscale), nie w internecie. Włącza się przy każdym starcie StudyFlow.")),
+    h("div", { class: "wide" }, toggle("tailnet_site", !!st.tailnet_site, "Strona nauki w Tailnet",
+      "Spis treści, przedmioty, lekcje i materiały otworzysz na telefonie przez Tailscale — tylko na Twoich urządzeniach, nie w internecie. Włącza się przy każdym starcie StudyFlow, działa, dopóki okno jest otwarte.")),
+    S.winstart && S.winstart.available ? h("div", { class: "wide" }, toggle("winstart", !!S.winstart.on, "Uruchamiaj StudyFlow po zalogowaniu do Windows",
+      "Po włączeniu komputera StudyFlow sam otworzy ten projekt — razem z włączonymi wyżej stronami w Tailnet. Skrót w Autostarcie Windows, bez uprawnień administratora."
+      + (S.winstart.project && !S.winstart.on ? ` Teraz uruchamia się inny projekt — włączenie przestawi na ten.` : ""))) : null);
+  f.tailnet_panel.addEventListener("change", (e) => tailnetToggle("panel", e.target.checked));
+  f.tailnet_site.addEventListener("change", (e) => tailnetToggle("site", e.target.checked));
+  if (f.winstart) f.winstart.addEventListener("change", async (e) => {
+    const r = await api("/api/winstart", "POST", { on: e.target.checked });
+    toast(r.on ? "StudyFlow będzie się uruchamiać po zalogowaniu do Windows" : "StudyFlow nie uruchomi się sam po zalogowaniu", 5000);
     refresh();
   });
-  return h("div", { class: "card stack" }, f, tailnetStatus(st.tailnet_site));
+  return h("div", { class: "card stack" }, f, tailnetStatus("panel", st.tailnet_panel), tailnetStatus("site", st.tailnet_site));
 }
-function tailnetStatus(wanted) {
-  const t = S.tailnet || {};
-  if (t.busy) return statusRow(true, "Włączam stronę w Tailnet…", null, "loader");
+function tailnetStatus(which, wanted) {
+  const t = (which === "panel" ? S.tailnet_panel : S.tailnet) || {};
+  const what = which === "panel" ? "Panel sterowania" : "Strona nauki";
+  if (t.busy) return statusRow(true, `${what}: włączam w Tailnet…`, null, "loader");
   if (t.active) return h("div", { class: "stack", style: "gap:8px" },
-    statusRow(true, "Strona nauki jest w Tailnet", t.url),
-    h("div", { class: "row" }, btn("Kopiuj link", () => copyText(t.url), "sm", "doc"), h("a", { class: "btn ghost sm", href: t.url, target: "_blank", rel: "noopener" }, icon("external"), "Otwórz")));
+    statusRow(true, `${what} jest w Tailnet`, t.url),
+    h("div", { class: "row" }, btn("Kod QR", () => qrDialog(which), "sm", "qr"), btn("Kopiuj link", () => copyText(t.url), "ghost sm", "doc"), h("a", { class: "btn ghost sm", href: t.url, target: "_blank", rel: "noopener" }, icon("external"), "Otwórz")));
   if (t.error) return h("div", { class: "note warn" }, icon("alert"), h("div", { class: "stack", style: "gap:8px" },
     h("div", {}, t.error),
     t.fix ? h("div", { class: "row" }, t.fix.startsWith("http") ? h("a", { href: t.fix, target: "_blank", rel: "noopener" }, t.fix)
       : [h("code", {}, t.fix), btn("Kopiuj", () => copyText(t.fix), "ghost sm")]) : null,
     t.fix && !t.fix.startsWith("http") ? h("div", { class: "small muted" }, "Uruchom to w PowerShell otwartym jako administrator (prawy klik → „Uruchom jako administrator”). Usuwa wszystkie ręczne udostępnienia „tailscale serve” na tym komputerze.") : null,
-    h("div", {}, btn("Spróbuj ponownie", () => api("/api/tailnet/start", "POST").then(refresh), "sm", "refresh"))));
-  return wanted ? statusRow(false, "Strona w Tailnet jest wyłączona", "Kliknij przełącznik ponownie albo uruchom ponownie projekt.") : null;
+    h("div", {}, btn("Spróbuj ponownie", () => api("/api/tailnet/start", "POST", { which }).then(refresh), "sm", "refresh"))));
+  return wanted ? statusRow(false, `${what} w Tailnet jest wyłączona`, "Kliknij przełącznik ponownie albo uruchom ponownie projekt.") : null;
 }
 function shareDialog(s) {
   const t = S.tailnet || {};
@@ -1035,7 +1569,7 @@ function shareDialog(s) {
       h("p", { class: "lead" }, "Spis treści przedmiotu, lekcje i materiały możesz otwierać na telefonie przez Tailscale — tylko na Twoich urządzeniach."),
       t.error ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, t.error, " Szczegóły: Ustawienia → Telefon i Tailnet.")) : null,
       acts(btn("Anuluj", closeModal, "ghost"), btn("Włącz udostępnianie", async () => {
-        await api("/api/settings", "POST", { tailnet_site: true }); await api("/api/tailnet/start", "POST");
+        await api("/api/tailnet/toggle", "POST", { which: "site", on: true });
         closeModal(); toast("Włączam… za chwilę kliknij „Na telefon” jeszcze raz.", 6000); refresh(); }, "primary", "phone")));
     return;
   }
@@ -1065,8 +1599,13 @@ async function jobDialog(id) {
   const j = await api(`/api/jobs/${id}`);
   const running = ["queued", "running"].includes(j.status);
   const cost = j.result && j.result.cost_usd ? ` · koszt ok. ${j.result.cost_usd.toFixed(2)} USD z limitu subskrypcji` : "";
+  const t = j.timings || {};
+  const when = [j.started ? `start ${fmtTs(j.started)}` : null, t.took != null ? (running ? `trwa ${fmtSecs(t.took)}` : `trwało ${fmtSecs(t.took)}`) : null,
+    t.wait >= 5 ? `w kolejce ${fmtSecs(t.wait)}` : null].filter(Boolean).join(" · ");
   modal(h("h2", {}, j.title),
     h("p", { class: "lead" }, ({ queued: "Czeka w kolejce", running: j.stage || "W toku…", done: "Gotowe" + cost, error: "Nie udało się", cancelled: "Anulowano" })[j.status]),
+    when ? h("p", { class: "small muted" }, icon("clock"), " ", when) : null,
+    phasesList(t),
     j.status === "error" ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, j.stage || "Błąd")) : null,
     j.result && j.result.text ? h("div", { class: "card small", style: "white-space:pre-wrap;max-height:220px;overflow:auto" }, j.result.text) : null,
     h("details", { class: "adv" }, h("summary", {}, "Szczegóły techniczne"), h("div", {}, h("pre", { class: "log" }, (j.lines || []).join("\n")))),
@@ -1087,51 +1626,139 @@ function renderActivity() {
       h("div", { class: "t" }, icon(running ? "loader" : queued ? "clock" : j.status === "done" ? "check" : j.status === "error" ? "alert" : ic, running ? "spin" : ""),
         j.status === "error" ? "Błąd: " + label.toLowerCase() : label),
       h("div", { class: "s" }, sub),
+      running && j.timings && j.timings.took >= 5 ? h("div", { class: "s faint" }, `${j.stage && j.stage !== "Start" ? j.stage + " · " : ""}${fmtSecs(j.timings.took)}`)
+        : j.status === "done" && j.timings ? h("div", { class: "s faint" }, `trwało ${fmtSecs(j.timings.took)}`) : null,
       running || queued ? h("div", { class: "progress" + (indet || queued ? " indet" : "") }, h("i", { style: { width: `${Math.round((j.progress || 0) * 100)}%` } })) : null);
   }));
 }
 
-// ================================================================= PASEK BOCZNY: strona w Tailnet
-// jeden przycisk: włącza stronę albo przeładowuje (zdejmuje adres i lokalny serwer, potem stawia od nowa)
-async function tailnetReload() {
-  const t = S.tailnet || {};
+// ================================================================= PASEK BOCZNY: strony na telefon
+// Trzy strony: panel sterowania i strona nauki w Tailnet oraz strona nauki w sieci lokalnej (lan.py).
+// Przełączniki Tailnet zapisują wybór w ustawieniach projektu (włączają się przy każdym starcie StudyFlow);
+// strona lokalna nie — działa tylko do zamknięcia okna. Przy każdej działającej stronie jest kod QR.
+const TS_ROWS = [
+  { which: "panel", title: "Panel sterowania", state: "tailnet_panel", setting: "tailnet_panel" },
+  { which: "site", title: "Strona w Tailnet", state: "tailnet", setting: "tailnet_site" },
+  { which: "local", title: "Strona lokalnie", state: "lan", setting: null },
+];
+async function tailnetReload(which = "site") {
+  const row = TS_ROWS.find((r) => r.which === which);
+  const t = S[row.state] || {};
   if (t.busy) return;
-  S.tailnet = { ...t, busy: true, reloading: !!t.active, error: "" }; renderTailnet();
-  try { await api("/api/tailnet/restart", "POST"); } catch { /* komunikat pokazał api() */ }
+  if (which === "local" && t.active && !await ask("Nowy link do strony lokalnej?",
+    "Telefony, które już ją otwierały, i stare kody QR stracą dostęp — trzeba będzie zeskanować nowy kod.", "Nowy link")) return;
+  S[row.state] = { ...t, busy: true, reloading: !!t.active, error: "" }; renderTailnet();
+  try {
+    if (which === "local") { await api(t.active ? "/api/lan/renew" : "/api/lan/toggle", "POST", { on: true, allow_public: !!t.active && t.network === "Public" }); waitForQr(which); }
+    else await api("/api/tailnet/restart", "POST", { which });
+  } catch { /* komunikat pokazał api() */ }
   refresh();
+}
+async function tailnetToggle(which, on) {
+  const row = TS_ROWS.find((r) => r.which === which);
+  if (row.setting) S.data.settings[row.setting] = on;
+  S[row.state] = { ...(S[row.state] || {}), busy: on, active: false, error: "" }; renderTailnet();
+  try {
+    if (which === "local") {
+      await api("/api/lan/toggle", "POST", { on });
+      toast(on ? "Strona lokalnie: włączam — zeskanuj kod QR telefonem w tej samej sieci Wi-Fi" : "Strona lokalnie: wyłączona", 5000);
+      if (on) waitForQr(which);
+    } else {
+      await api("/api/tailnet/toggle", "POST", { which, on });
+      toast(on ? `${row.title}: włączam — będzie się włączać przy każdym starcie StudyFlow` : `${row.title}: wyłączona (zapamiętane)`, 4000);
+    }
+  } catch { /* komunikat pokazał api() */ }
+  refresh();
+}
+// po włączeniu strony lokalnej od razu pokazujemy kod QR (gdy serwer już stoi);
+// w sieci publicznej serwer się nie włącza — pytamy, czy na pewno (zwykły HTTP widzą inni w tej sieci)
+async function waitForQr(which, asked = false) {
+  const row = TS_ROWS.find((r) => r.which === which);
+  for (let i = 0; i < 80; i++) {  // sprawdzenie rodzaju sieci w Windows trwa do kilku sekund
+    await new Promise((r) => setTimeout(r, 300));
+    const st = await api("/api/state").catch(() => null);
+    const t = st && st[row.state];
+    if (t && t.busy) continue;
+    if (t) { S[row.state] = t; renderTailnet(); }
+    if (t && t.public_blocked && !asked) return confirmPublic(which);
+    if (t && t.active) qrDialog(which);
+    return;
+  }
+}
+async function confirmPublic(which) {
+  const yes = await ask("Sieć publiczna — czy na pewno chcesz to zrobić?",
+    "Windows oznaczył tę sieć jako publiczną (np. kawiarnia, akademik, hotel). Strona lokalna używa zwykłego, nieszyfrowanego HTTP — inne osoby w tej sieci mogłyby podejrzeć przesyłane strony nauki (klucz z kodu QR też). Bezpieczniej: strona w Tailnet. Jeśli to Twoja sieć domowa, oznacz ją w Windows jako prywatną (Ustawienia → Sieć i Internet → właściwości sieci → Prywatna).",
+    "Włącz mimo to", true);
+  if (!yes) { toast("Strona lokalnie została wyłączona — w sieci publicznej użyj strony w Tailnet", 6000); await api("/api/lan/toggle", "POST", { on: false }).catch(() => null); refresh(); return; }
+  S.lan = { ...(S.lan || {}), busy: true, error: "", public_blocked: false }; renderTailnet();
+  await api("/api/lan/toggle", "POST", { on: true, allow_public: true }).catch(() => null);
+  waitForQr(which, true);
+}
+const QR_INFO = {
+  panel: ["Panel sterowania na telefonie", "Zeskanuj aparatem telefonu z włączonym Tailscale (to samo konto). Działa tylko na Twoich urządzeniach, nie w internecie."],
+  site: ["Strona nauki przez Tailnet", "Zeskanuj aparatem telefonu z włączonym Tailscale (to samo konto). Połączenie szyfrowane, tylko Twoje urządzenia — działa też poza domem."],
+  local: ["Strona nauki w sieci lokalnej", "Zeskanuj aparatem telefonu połączonego z tą samą siecią Wi-Fi co komputer. Strona odpowiada tylko urządzeniom z sieci lokalnej i tylko z kluczem z tego kodu — nie jest dostępna z internetu. Działa, dopóki to okno jest otwarte."],
+};
+function qrDialog(which) {
+  const row = TS_ROWS.find((r) => r.which === which);
+  const t = S[row.state] || {};
+  if (!t.active || !t.url) { toast(`${row.title} jest wyłączona — włącz ją przełącznikiem na pasku bocznym`); return; }
+  const [title, lead] = QR_INFO[which];
+  const shown = which === "local" ? t.url.replace(/\?k=.*$/, "") : t.url;  // klucza nie pokazujemy w tekście
+  modal(h("h2", {}, title), h("p", { class: "lead" }, lead),
+    h("div", { class: "qr-box" }, h("img", { src: `/api/qr?which=${which}&t=${Date.now()}`, alt: `Kod QR: ${shown}`, width: 228, height: 228 })),
+    h("div", { class: "small muted", style: "text-align:center;overflow-wrap:anywhere" }, shown),
+    which === "local" && t.network === "Public" ? h("div", { class: "note warn" }, icon("alert"), h("div", {},
+      h("b", {}, "Sieć publiczna. "), "Połączenie nie jest szyfrowane — inne osoby w tej sieci mogą podejrzeć strony. Wyłącz stronę, gdy skończysz, albo użyj strony w Tailnet.")) : null,
+    which === "local" ? h("div", { class: "note" }, icon("info"), h("div", {},
+      "Jeśli telefon nie może się połączyć: Windows mógł zapytać o zaporę dla Pythona — zezwól tylko w sieciach prywatnych. W sieci publicznej (kawiarnia, akademik) używaj strony w Tailnet.")) : null,
+    acts(which === "local" ? btn("Nowy link", () => { closeModal(); tailnetReload("local"); }, "ghost", "refresh", { title: "Nowy klucz: stare kody i telefony tracą dostęp" }) : null,
+      btn("Kopiuj link", () => copyText(t.url), "ghost", "doc"), btn("Gotowe", closeModal, "primary")));
 }
 function renderTailnet() {
   const box = document.getElementById("tailnet-box");
   if (!box || !S.project) return;
-  const t = S.tailnet || {};
-  const st = t.busy ? "busy" : t.active ? "on" : t.error ? "err" : "off";
+  const rows = TS_ROWS.map((r) => {
+    const t = S[r.state] || {};
+    const st = t.busy ? "busy" : t.active ? "on" : t.error ? "err" : "off";
+    return { ...r, t, st, on: (r.setting && !!S.data.settings[r.setting]) || st === "on" || st === "busy" };
+  });
+  const sig = JSON.stringify(rows.map((r) => [r.st, r.on, r.t.url, r.t.error, !!r.t.reloading, r.t.network, !!r.t.public_blocked]));
+  if (box.dataset.sig === sig) return; // bez podmiany przycisków co 2 s (kliknięcie nie ginie)
+  box.dataset.sig = sig;
+  box.replaceChildren(...rows.map(tailnetRow));
+}
+function tailnetRow({ which, title, t, st, on }) {
   const sub = {
     busy: h("span", {}, t.reloading ? "Przeładowuję…" : "Włączam…"),
-    on: h("span", {}, "Działa · ", h("a", { href: "#", title: t.url, onclick: (e) => { e.preventDefault(); copyText(t.url); } }, "kopiuj link")),
-    err: h("span", {}, "Błąd · ", h("a", { href: "#ustawienia", title: t.error }, "szczegóły")),
-    off: h("span", {}, "Wyłączona"),
+    on: h("span", {}, which === "local" && t.network === "Public" ? h("b", { class: "ts-pub", title: "Sieć publiczna: połączenie nieszyfrowane" }, "sieć publiczna · ") : "Działa · ", h("a", { href: "#", title: "Pokaż kod QR do zeskanowania telefonem", onclick: (e) => { e.preventDefault(); qrDialog(which); } }, "kod QR")),
+    err: t.public_blocked ? h("span", {}, "Sieć publiczna · ", h("a", { href: "#", title: t.error, onclick: (e) => { e.preventDefault(); confirmPublic(which); } }, "włączyć?"))
+      : h("span", {}, "Błąd · ", h("a", { href: "#ustawienia", title: t.error }, "szczegóły")),
+    off: h("span", {}, which === "local" ? "Wyłączona · tylko Wi-Fi" : "Wyłączona"),
   }[st];
-  const label = st === "on" ? "Przeładuj stronę w Tailnet" : "Włącz stronę w Tailnet";
-  const sig = JSON.stringify([st, t.url, t.error, !!t.reloading]);
-  if (box.dataset.sig === sig) return; // bez podmiany przycisku co 2 s (kliknięcie nie ginie)
-  box.dataset.sig = sig;
-  box.dataset.st = st;
-  box.replaceChildren(
+  const label = on ? `Wyłącz: ${title}` : which === "local" ? `Włącz: ${title} (tylko w sieci lokalnej, do zamknięcia okna)` : `Włącz: ${title} (będzie się włączać przy każdym starcie)`;
+  const sw = h("label", { class: "ts-sw", title: label },
+    h("input", { type: "checkbox", checked: on, disabled: st === "busy", "aria-label": label, onchange: (e) => tailnetToggle(which, e.target.checked) }),
+    h("span", {}));
+  const again = st === "on" ? (which === "local" ? "Nowy link (stare kody QR przestają działać)" : "Przeładuj (zdejmuje adres i stawia od nowa)") : st === "err" ? "Spróbuj ponownie" : null;
+  return h("div", { class: "ts-row", "data-st": st },
     h("span", { class: "ts-dot" }),
-    h("div", { class: "ts-txt" }, h("div", { class: "ts-t" }, "Strona w Tailnet"), h("div", { class: "ts-s" }, sub)),
-    h("button", { type: "button", class: "btn ghost icon sm ts-btn", title: label, "aria-label": label, disabled: st === "busy", onclick: tailnetReload },
-      icon(st === "busy" ? "loader" : st === "on" ? "refresh" : "play", st === "busy" ? "spin" : "")));
+    h("div", { class: "ts-txt" }, h("div", { class: "ts-t" }, title), h("div", { class: "ts-s" }, sub)),
+    st === "on" ? h("button", { type: "button", class: "btn ghost icon sm ts-btn", title: "Kod QR", "aria-label": `Kod QR: ${title}`, onclick: () => qrDialog(which) }, icon("qr")) : null,
+    again ? h("button", { type: "button", class: "btn ghost icon sm ts-btn", title: again, "aria-label": again, onclick: () => tailnetReload(which) }, icon("refresh")) : null,
+    sw);
 }
 
 // ================================================================= RENDER + PĘTLA
-const VIEWS = { dzis: viewToday, przedmioty: viewSubjects, przedmiot: viewSubject, nagrania: viewRecordings, plan: viewPlan, ustawienia: viewSettings, czytaj: viewReader };
+const VIEWS = { dzis: viewToday, przedmioty: viewSubjects, przedmiot: viewSubject, nagrania: viewRecordings, plan: viewPlan, ustawienia: viewSettings, czytaj: viewReader,
+  rozmowa: (r) => viewChat(r) };  // chat.js
 function parseRoute() {
   const raw = (location.hash || "#dzis").slice(1) || "dzis";
   const [view, ...rest] = raw.split("/");
   return { view: VIEWS[view] ? view : "dzis", args: rest.map((x) => { try { return decodeURIComponent(x); } catch { return x; } }), raw };
 }
 function stateSig() {
-  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status),
+  return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.tailnet_panel, S.lan, S.winstart, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status), S.update,
     ENGINE && [ENGINE.installed, ENGINE.models, ENGINE.diarization_ready, ENGINE.error], CLAUDE && CLAUDE.installed]);
 }
 function render(force) {
@@ -1139,10 +1766,12 @@ function render(force) {
   const r = parseRoute();
   document.querySelectorAll("#nav a, .nav-bottom a").forEach((a) => a.classList.toggle("on",
     r.view === "czytaj" ? (r.raw === "czytaj/index.html" ? a.dataset.view === "czytaj" : a.dataset.view === "przedmioty")
-      : a.dataset.view === r.view || (r.view === "przedmiot" && a.dataset.view === "przedmioty")));
+      : a.dataset.view === r.view || (["przedmiot", "rozmowa"].includes(r.view) && a.dataset.view === "przedmioty")));
   const un = S.data.recordings.filter((x) => x.status === "unassigned").length;
   const badge = document.getElementById("count-unassigned");
   badge.hidden = !un; badge.textContent = un;
+  const upd = document.getElementById("update-badge");
+  upd.hidden = !(S.update && S.update.available); upd.textContent = S.update && S.update.latest ? "↑ " + S.update.latest : "";
   renderActivity();
   renderTailnet();
   if (S.project) {
@@ -1156,9 +1785,9 @@ function render(force) {
   if (left && S.receive.active) left.textContent = leftText();
 
   const main = document.getElementById("main");
-  const sig = stateSig();
+  const sig = stateSig() + (r.view === "dzis" ? "|" + nowMinOfDay() : ""); // „Dziś”: co minutę (trwa / przerwa / za ile)
   const same = rendered.key === r.raw;
-  if (!force && same && (r.view === "czytaj" || rendered.sig === sig)) return;
+  if (!force && same && (r.view === "czytaj" || r.view === "rozmowa" || rendered.sig === sig)) return; // czytnik i czat żyją same
   if (!force && same) {
     const a = document.activeElement;
     if (main.querySelector("form[data-dirty]") || (a && main.contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)
@@ -1167,6 +1796,10 @@ function render(force) {
   const scroll = main.scrollTop;
   main.replaceChildren(VIEWS[r.view](r));
   main.scrollTop = same ? scroll : 0;
+  // #widok/kotwica: przewiń do sekcji; przez chwilę także po kolejnych odświeżeniach (karty doczytują się w tle)
+  const anchor = r.args[0] && [...main.querySelectorAll("[data-anchor]")].find((el) => el.dataset.anchor === r.args[0]);
+  if (anchor && !same) anchorHold = Date.now() + 3000;
+  if (anchor && anchorHold > Date.now()) anchor.scrollIntoView({ block: "start" });
   rendered = { key: r.raw, sig };
 }
 let engineJobs = 0;
@@ -1185,6 +1818,7 @@ async function refreshStatus() {
 
 // ikony w statycznym HTML
 document.querySelectorAll("i[data-icon]").forEach((el) => el.replaceWith(icon(el.dataset.icon)));
+document.getElementById("main").addEventListener("wheel", () => { anchorHold = 0; }, { passive: true });
 document.getElementById("nav-phone").addEventListener("click", (e) => { e.preventDefault(); phoneDialog(); });
 document.getElementById("modal-x").addEventListener("click", closeModal);
 document.getElementById("proj-switch").addEventListener("click", () => api("/api/launcher", "POST").then(() => toast("Otwieram listę projektów — wybrany projekt otworzy się w osobnym oknie.", 6000)));
@@ -1207,17 +1841,29 @@ document.addEventListener("drop", (e) => {
   if (recs.length) upload(recs);
   if (!other.length) return;
   const box = document.querySelector("[data-class]");
-  if (box) { const [sid, kind] = box.dataset.class.split("/"); uploadMaterials(sid, kind, other); }
+  if (box) { const [sid, kind] = box.dataset.class.split("/"); uploadMaterials(sid, kind, other, matDir[box.dataset.class] || ""); }
   else toast("To nie są nagrania. Materiały (PDF, slajdy, zdjęcia) dodasz w zakładce przedmiotu.", 6000);
 });
 // lekcje robione ręcznie w rozmowie z Claude: odśwież listę lekcji w widoku przedmiotu
 setInterval(() => {
   const box = document.querySelector("[data-class]");
-  if (!box) return;
+  if (!box || document.hidden) return;
   const key = box.dataset.class;
   loadClass(key).then((changed) => { if (changed) render(true); });
 }, 8000);
 
-refresh(); refreshStatus();
-setInterval(refresh, 2000);
-setInterval(refreshStatus, 30000);
+// Odświeżanie: co 2 s, gdy okno jest na wierzchu; co 10 s, gdy pracujesz w innym programie;
+// wcale, gdy okno jest schowane w zasobniku albo zminimalizowane (zadania i tak działają na serwerze).
+// Po powrocie do okna — od razu.
+let pollTimer = 0, lastStatus = Date.now();
+function poll() {
+  clearTimeout(pollTimer);
+  if (document.hidden) return;  // wznowi „visibilitychange”
+  refresh();
+  if (Date.now() - lastStatus > 30000) { lastStatus = Date.now(); refreshStatus(); }
+  pollTimer = setTimeout(poll, document.hasFocus() ? 2000 : 10000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+window.addEventListener("focus", poll);
+refreshStatus();
+poll();

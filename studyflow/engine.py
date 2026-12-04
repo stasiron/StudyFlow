@@ -151,7 +151,7 @@ def find_python312(uv: str) -> str:
     r = subprocess.run([uv, "python", "find", "3.12"], capture_output=True, text=True, creationflags=NO_WINDOW)
     if r.returncode == 0 and r.stdout.strip():
         return r.stdout.strip()
-    base = Path(os.environ.get("APPDATA", "")) / "uv" / "python"
+    base = Path(os.environ.get("UV_PYTHON_INSTALL_DIR") or Path(os.environ.get("APPDATA", "")) / "uv" / "python")
     for p in sorted(base.glob("cpython-3.12*"), reverse=True):
         exe = p / ("python.exe" if sys.platform == "win32" else "bin/python3")
         if exe.exists():

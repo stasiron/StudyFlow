@@ -14,7 +14,7 @@
 {% for k in kinds %}
   <li><span class="num">{{ loop.index }}</span>
     <span class="grow"><a href="{{ k.kind }}/index.html">{{ form_name(subject.id, k.kind) }}</a>
-    <span class="note">{% if k.course_total %}kurs: {{ k.course_ready }} z {{ k.course_total }} lekcji gotowe{% else %}{{ k.lessons|lekcje }}{% endif %} · {{ k.recordings }} nagrań</span></span></li>
+    <span class="note">{% if k.course_total %}kurs: {{ k.course_ready }} z {{ k.course_total }} lekcji gotowe{% else %}{{ k.lessons|lekcje }}{% endif %}{% if not public %} · {{ k.recordings }} nagrań{% endif %}</span></span></li>
 {% endfor %}
 </ol>
 {% else %}<p class="empty">Brak zajęć — dodaj je w planie zajęć.</p>{% endif %}

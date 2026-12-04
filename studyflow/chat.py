@@ -1,0 +1,542 @@
+"""Rozmowa z Claude wewnątrz StudyFlow (dymki zamiast okna terminala).
+
+Pod spodem oficjalny `claude -p` (Claude Code zalogowany kontem użytkownika), uruchomiony bez okna:
+
+    claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages
+           --permission-mode acceptEdits --allowedTools <czytanie, edycja w folderze zajęć, internet, zapytaj>
+           --mcp-config <mostek pytań> --append-system-prompt <rola korepetytora>
+           (--session-id <uuid> | --resume <uuid>) --name "<Przedmiot - Forma>"
+
+Jeden proces na otwartą rozmowę; wiadomości ucznia idą liniami JSON przez stdin. Po 15 min ciszy proces się
+zamyka, a następna wiadomość wznawia tę samą rozmowę (`--resume`, Claude pamięta wszystko).
+
+Pytania Claude do ucznia („Za ile dni masz kartkówkę?”) idą przez narzędzie MCP `zapytaj` (chat_mcp.py):
+mostek woła /api/chat/<id>/ask, panel pokazuje kartę z przyciskami, odpowiedź wraca do Claude.
+
+Sprawdzone na Claude Code 2.1 (spike przed wdrożeniem): wiele wiadomości w jednym procesie (event `result`
+kończy każdą turę, `system/init` przychodzi na początku każdej), `--resume` z zachowaniem pamięci rozmowy,
+narzędzie MCP blokujące do odpowiedzi ucznia (MCP_TOOL_TIMEOUT), Claude sam ładuje narzędzie przez ToolSearch.
+
+Rozmowy (bez procesu) leżą w `.studyflow/czaty/<id>.json`.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .claude_tools import claude_exe, class_title, clean_env
+from .config import PACKAGE_DIR
+from .media import NO_WINDOW
+from .store import LANGS, PL_ONLY_RULE, get_store, new_id
+from .workspace import ensure_class
+
+log = logging.getLogger("studyflow.chat")
+
+CHATS_DIR = Path(".studyflow") / "czaty"
+IDLE_CLOSE_S = 15 * 60
+ASK_POLL_S = 25
+CHAT_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,ToolSearch,mcp__studyflow__zapytaj"
+DENIED_TOOLS = "Bash,AskUserQuestion"
+PROMPT_FILE = PACKAGE_DIR / "resources" / "chat_prompt.md"
+
+server_port: int | None = None   # port panelu (ustawiany z pierwszego zapytania do API czatu)
+_chats: dict[str, "Chat"] = {}
+_lock = threading.RLock()
+
+
+def chats_dir() -> Path:
+    return get_store().root / CHATS_DIR
+
+
+# ---------------------------------------------------------------- rozmowa
+class Chat:
+    def __init__(self, subject: str, kind: str, cid: str | None = None):
+        self.id = cid or new_id()
+        self.subject = subject
+        self.kind = kind
+        self.title = ""
+        self.created = time.time()
+        self.updated = self.created
+        self.session = str(uuid.uuid4())   # id rozmowy w Claude Code (--session-id / --resume)
+        self.started = False               # czy Claude Code ma już tę rozmowę zapisaną
+        self.messages: list[dict] = []
+        self.cost = 0.0
+        # stan w pamięci
+        self.state = "idle"                # idle | thinking | asking
+        self.proc: subprocess.Popen | None = None
+        self.token = ""
+        self.asks: dict[str, dict] = {}
+        self.subs: list[queue.Queue] = []
+        self.last_active = time.monotonic()
+        self.stderr: list[str] = []
+        self.cur: dict | None = None       # bieżąca odpowiedź Claude (wiadomość w self.messages)
+        self._streamed: dict[str, str] = {}  # id wiadomości API → tekst z delt (żeby nie dublować)
+        self._blocks: dict[str, dict] = {}   # "msgid:index" → część odpowiedzi
+        self._msg_id = ""
+        self.lock = threading.RLock()
+
+    # ---------- zapis
+    def path(self) -> Path:
+        return chats_dir() / f"{self.id}.json"
+
+    def to_dict(self, full: bool = True) -> dict:
+        d = {"id": self.id, "subject": self.subject, "kind": self.kind, "title": self.title or "Nowa rozmowa",
+             "created": self.created, "updated": self.updated, "state": self.state,
+             "count": sum(1 for m in self.messages if m["role"] == "user"), "cost": round(self.cost, 4)}
+        if full:
+            d["messages"] = self.messages
+        return d
+
+    def save(self):
+        with self.lock:
+            data = {**self.to_dict(), "session": self.session, "started": self.started}
+            data.pop("state", None)
+        p = self.path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+
+    @classmethod
+    def load(cls, p: Path) -> "Chat":
+        d = json.loads(p.read_text(encoding="utf-8"))
+        c = cls(d["subject"], d["kind"], d["id"])
+        c.title, c.created, c.updated = d.get("title", ""), d.get("created", c.created), d.get("updated", c.updated)
+        c.session, c.started = d.get("session") or c.session, bool(d.get("started"))
+        c.messages, c.cost = d.get("messages", []), float(d.get("cost") or 0)
+        for m in c.messages:  # odpowiedź przerwana zamknięciem aplikacji
+            if m["role"] == "assistant" and not m.get("done"):
+                m["done"] = True
+                m.setdefault("note", "przerwano")
+            for part in m.get("parts", []):
+                if part["type"] == "ask" and part.get("answer") is None:
+                    part["answer"] = ""
+                    part["cancelled"] = True
+        if c.title == "Nowa rozmowa":
+            c.title = ""
+        return c
+
+    # ---------- zdarzenia do panelu (SSE)
+    def emit(self, ev: dict):
+        for q in list(self.subs):
+            try:
+                q.put_nowait(ev)
+            except queue.Full:
+                pass
+
+    def emit_msg(self, m: dict):
+        self.emit({"type": "msg", "msg": m})
+
+    def set_state(self, st: str):
+        self.state = st
+        self.emit({"type": "state", "state": st, "title": self.title or "Nowa rozmowa"})
+
+    # ---------- proces Claude
+    def _mcp_config(self) -> Path:
+        self.token = secrets.token_urlsafe(24)
+        cfg = {"mcpServers": {"studyflow": {
+            "type": "stdio", "command": sys.executable, "args": ["-m", "studyflow.chat_mcp"],
+            "env": {"STUDYFLOW_ASK_URL": f"http://127.0.0.1:{server_port}/api/chat/{self.id}/ask",
+                    "STUDYFLOW_ASK_TOKEN": self.token, "PYTHONPATH": str(PACKAGE_DIR.parent),
+                    "PYTHONIOENCODING": "utf-8"}}}}
+        p = chats_dir() / f"{self.id}.mcp.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(cfg), encoding="utf-8")
+        return p
+
+    def _cmd(self, exe: str) -> list[str]:
+        cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--include-partial-messages", "--permission-mode", "acceptEdits",
+               "--allowedTools", CHAT_TOOLS, "--disallowedTools", DENIED_TOOLS,
+               "--mcp-config", str(self._mcp_config()), "--strict-mcp-config",
+               "--append-system-prompt", system_prompt(self.subject, self.kind),
+               "--name", class_title(self.subject, self.kind)]
+        cmd += ["--resume", self.session] if self.started else ["--session-id", self.session]
+        return cmd
+
+    def _ensure_proc(self):
+        if self.proc and self.proc.poll() is None:
+            return
+        exe = claude_exe()
+        if not exe:
+            raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`). Ustawienia → Claude pokażą, jak go zainstalować.")
+        if not server_port:
+            raise RuntimeError("Panel StudyFlow nie zna jeszcze swojego portu — odśwież okno.")
+        folder = ensure_class(get_store(), self.subject, self.kind)
+        env = clean_env()
+        env["MCP_TOOL_TIMEOUT"] = str(2 * 3600 * 1000)  # pytanie do ucznia może czekać
+        self.stderr = []
+        self.proc = subprocess.Popen(
+            self._cmd(exe), cwd=str(folder), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=NO_WINDOW)
+        proc = self.proc
+        threading.Thread(target=self._read_out, args=(proc,), name=f"chat-{self.id}", daemon=True).start()
+        threading.Thread(target=self._read_err, args=(proc,), name=f"chat-err-{self.id}", daemon=True).start()
+        log.info("Rozmowa %s: start Claude (%s)", self.id, "wznowienie" if self.started else "nowa")
+
+    def _read_err(self, proc: subprocess.Popen):
+        assert proc.stderr
+        for line in proc.stderr:
+            if line.strip():
+                self.stderr = (self.stderr + [line.rstrip()])[-30:]
+
+    def _read_out(self, proc: subprocess.Popen):
+        assert proc.stdout
+        for line in proc.stdout:
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            try:
+                with self.lock:
+                    self.handle(ev)
+            except Exception:  # noqa: BLE001
+                log.exception("Zdarzenie rozmowy")
+        code = proc.wait()
+        with self.lock:
+            if self.proc is not proc:  # zatrzymany przez ucznia (stop) albo zastąpiony nowym
+                return
+            self.proc = None
+            if self.state != "idle":
+                err = next((x for x in reversed(self.stderr) if x.strip()), "") if code else ""
+                self._finish_cur(error=f"Claude przerwał pracę{f' (kod {code})' if code else ''}. {err}".strip())
+                self.set_state("idle")
+                self.save()
+
+    # ---------- obsługa zdarzeń stream-json (patrz test_chat.py — prawdziwe próbki)
+    def _part(self, part: dict) -> dict:
+        if self.cur is None:
+            self.cur = {"id": new_id(), "role": "assistant", "parts": [], "ts": time.time(), "done": False}
+            self.messages.append(self.cur)
+        self.cur["parts"].append(part)
+        return part
+
+    def handle(self, ev: dict):
+        t = ev.get("type")
+        if t == "system" and ev.get("subtype") == "init":
+            if ev.get("session_id"):
+                self.session = ev["session_id"]
+            self.started = True
+        elif t == "stream_event":
+            e = ev.get("event") or {}
+            et = e.get("type")
+            if et == "message_start":
+                self._msg_id = (e.get("message") or {}).get("id", "")
+            elif et == "content_block_start":
+                blk = e.get("content_block") or {}
+                if blk.get("type") == "text":
+                    key = f"{self._msg_id}:{e.get('index')}"
+                    self._blocks[key] = self._part({"type": "text", "text": blk.get("text", "")})
+            elif et == "content_block_delta":
+                d = e.get("delta") or {}
+                if d.get("type") == "text_delta":
+                    key = f"{self._msg_id}:{e.get('index')}"
+                    part = self._blocks.get(key) or self._blocks.setdefault(key, self._part({"type": "text", "text": ""}))
+                    part["text"] += d.get("text", "")
+                    mid = self._msg_id
+                    self._streamed[mid] = self._streamed.get(mid, "") + d.get("text", "")
+                    self.emit_msg(self.cur)
+        elif t == "assistant":
+            msg = ev.get("message") or {}
+            mid = msg.get("id", "")
+            for c in msg.get("content", []):
+                if c.get("type") == "text" and c.get("text", "").strip():
+                    if c["text"] not in self._streamed.get(mid, ""):  # bez delt (np. starsza wersja Claude Code)
+                        self._part({"type": "text", "text": c["text"]})
+                        self._streamed[mid] = self._streamed.get(mid, "") + c["text"]
+                elif c.get("type") == "tool_use":
+                    name = c.get("name", "")
+                    if name in ("mcp__studyflow__zapytaj", "ToolSearch"):
+                        continue  # pytanie pokazuje karta (ask), ToolSearch to szczegół techniczny
+                    inp = c.get("input") or {}
+                    target = inp.get("file_path") or inp.get("path") or inp.get("pattern") or inp.get("query") \
+                        or inp.get("url") or ""
+                    self._part({"type": "tool", "id": c.get("id"), "name": name, "target": str(target)[:300],
+                                "status": "running"})
+            if self.cur:
+                self.emit_msg(self.cur)
+        elif t == "user":
+            for c in (ev.get("message") or {}).get("content", []) or []:
+                if isinstance(c, dict) and c.get("type") == "tool_result" and self.cur:
+                    for part in self.cur["parts"]:
+                        if part.get("type") == "tool" and part.get("id") == c.get("tool_use_id"):
+                            part["status"] = "error" if c.get("is_error") else "done"
+            if self.cur:
+                self.emit_msg(self.cur)
+        elif t == "result":
+            self.cost += float(ev.get("total_cost_usd") or 0)
+            err = ev.get("result") if ev.get("is_error") else None
+            denied = ev.get("permission_denials") or []
+            note = None
+            if denied:
+                names = sorted({d.get("tool_name", "?") for d in denied})
+                note = "Claude nie mógł użyć: " + ", ".join(names)
+            self._finish_cur(error=err, note=note)
+            self.updated = time.time()
+            self.set_state("idle")
+            self.save()
+
+    def _finish_cur(self, error: str | None = None, note: str | None = None):
+        if self.cur is None:
+            if not error:
+                return
+            self._part({"type": "text", "text": ""})
+        self.cur["done"] = True
+        for part in self.cur["parts"]:
+            if part.get("type") == "tool" and part.get("status") == "running":
+                part["status"] = "done"
+        if error:
+            self.cur["error"] = str(error)[:600]
+        if note:
+            self.cur["note"] = note
+        self.emit_msg(self.cur)
+        self.cur = None
+        self._streamed.clear()
+        self._blocks.clear()
+
+    # ---------- akcje ucznia
+    def send(self, text: str):
+        text = text.strip()
+        if not text:
+            raise ValueError("Pusta wiadomość")
+        with self.lock:
+            pending = [a for a in self.asks.values() if a.get("answer") is None]
+            if pending:  # wiadomość w trakcie pytania = odpowiedź na nie
+                self.answer(pending[-1]["id"], text)
+                return
+            if self.state != "idle":
+                raise RuntimeError("Claude jeszcze odpowiada — poczekaj albo kliknij „Zatrzymaj”.")
+            self._ensure_proc()
+            m = {"id": new_id(), "role": "user", "text": text, "ts": time.time()}
+            self.messages.append(m)
+            if not self.title:
+                self.title = text.splitlines()[0][:70]
+            self.updated = time.time()
+            self.last_active = time.monotonic()
+            self.cur = None
+            self.emit_msg(m)
+            self.set_state("thinking")
+            line = json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}},
+                              ensure_ascii=False)
+            try:
+                assert self.proc and self.proc.stdin
+                self.proc.stdin.write(line + "\n")
+                self.proc.stdin.flush()
+            except (OSError, AssertionError) as e:
+                self.set_state("idle")
+                raise RuntimeError(f"Nie udało się wysłać wiadomości do Claude: {e}") from None
+            self.save()
+
+    def ask(self, question: str, options: list[str], multi: bool) -> str:
+        """Wywoływane przez mostek MCP: nowe pytanie do ucznia (karta w czacie)."""
+        with self.lock:
+            aid = new_id()
+            part = self._part({"type": "ask", "ask_id": aid, "question": question[:500],
+                               "options": [o[:120] for o in options][:6], "multi": bool(multi), "answer": None})
+            self.asks[aid] = {"id": aid, "part": part, "answer": None, "event": threading.Event()}
+            self.last_active = time.monotonic()
+            self.emit_msg(self.cur)
+            self.set_state("asking")
+            self.save()
+            return aid
+
+    def wait_answer(self, aid: str, timeout: float = ASK_POLL_S) -> dict:
+        a = self.asks.get(aid)
+        if not a:
+            return {"cancelled": True}
+        a["event"].wait(timeout)
+        if a.get("cancelled"):
+            return {"cancelled": True}
+        if a["answer"] is not None:
+            return {"answer": a["answer"]}
+        return {"pending": True}
+
+    def answer(self, aid: str, text: str):
+        with self.lock:
+            a = self.asks.get(aid)
+            if not a or a["answer"] is not None:
+                raise ValueError("To pytanie jest już zamknięte")
+            a["answer"] = a["part"]["answer"] = text.strip()[:2000]
+            a["event"].set()
+            self.last_active = time.monotonic()
+            if self.cur:
+                self.emit_msg(self.cur)
+            self.set_state("thinking")
+            self.save()
+
+    def stop(self):
+        with self.lock:
+            for a in self.asks.values():
+                if a["answer"] is None:
+                    a["cancelled"] = True
+                    a["part"]["answer"] = ""
+                    a["part"]["cancelled"] = True
+                    a["event"].set()
+            proc, self.proc = self.proc, None
+            if self.cur:
+                self._finish_cur(note="zatrzymano")
+            self.set_state("idle")
+            self.save()
+        if proc and proc.poll() is None:
+            _kill(proc)
+
+    def close_idle(self):
+        with self.lock:
+            if self.proc and self.state == "idle" and time.monotonic() - self.last_active > IDLE_CLOSE_S:
+                proc, self.proc = self.proc, None
+            else:
+                return
+        log.info("Rozmowa %s: zamykam bezczynny proces Claude", self.id)
+        try:
+            assert proc.stdin
+            proc.stdin.close()
+            proc.wait(timeout=10)
+        except (OSError, AssertionError, subprocess.TimeoutExpired):
+            _kill(proc)
+
+
+def _kill(proc: subprocess.Popen):
+    """Kończy `claude` razem z procesami potomnymi (claude.cmd → node, mostek MCP)."""
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=15,
+                           creationflags=NO_WINDOW)
+        else:
+            proc.terminate()
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- polecenie systemowe (rola korepetytora)
+def system_prompt(subject: str, kind: str) -> str:
+    store = get_store()
+    subj = store.subject(subject) or {"name": subject}
+    lang = store.effective_lang(subject)
+    try:
+        base = PROMPT_FILE.read_text(encoding="utf-8")
+    except OSError:
+        base = ""
+    text = base.replace("{PRZEDMIOT}", subj["name"]).replace("{FORMA}", store.form_name(subject, kind)) \
+        .replace("{JEZYK}", LANGS.get(lang["study_language"], lang["study_language"]))
+    if lang.get("terminology") == "pl-only":
+        text += "\n" + PL_ONLY_RULE
+    # jedna linia i bez znaków specjalnych cmd.exe: na Windows `claude` to claude.cmd, a cmd.exe ucina
+    # argumenty wieloliniowe i rozwija %ZMIENNE%
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("<!--")]
+    flat = " ".join(lines)
+    for ch in '%^"!':
+        flat = flat.replace(ch, "")
+    return flat
+
+
+# ---------------------------------------------------------------- rejestr rozmów
+def get(cid: str) -> Chat | None:
+    with _lock:
+        c = _chats.get(cid)
+        if c:
+            return c
+        p = chats_dir() / f"{cid}.json"
+        if not p.is_file() or not cid.isalnum():
+            return None
+        try:
+            c = Chat.load(p)
+        except (OSError, ValueError, KeyError):
+            log.exception("Nieczytelna rozmowa %s", p)
+            return None
+        _chats[cid] = c
+        return c
+
+
+def create(subject: str, kind: str) -> Chat:
+    store = get_store()
+    if not store.has_form(subject, kind):
+        raise ValueError("Nie ma takich zajęć")
+    c = Chat(subject, kind)
+    with _lock:
+        _chats[c.id] = c
+    return c
+
+
+def list_chats(subject: str | None = None, kind: str | None = None) -> list[dict]:
+    out = []
+    d = chats_dir()
+    for p in d.glob("*.json") if d.exists() else []:
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if subject and raw.get("subject") != subject or kind and raw.get("kind") != kind:
+            continue
+        live = _chats.get(raw.get("id", ""))
+        out.append({"id": raw["id"], "subject": raw.get("subject"), "kind": raw.get("kind"),
+                    "title": raw.get("title") or "Nowa rozmowa", "updated": raw.get("updated", 0),
+                    "count": sum(1 for m in raw.get("messages", []) if m.get("role") == "user"),
+                    "state": live.state if live else "idle"})
+    return sorted(out, key=lambda x: -x["updated"])
+
+
+def delete(cid: str) -> bool:
+    """Rozmowa znika z listy (plik do kosza StudyFlow); w Claude Code zostaje jej historia."""
+    c = get(cid)
+    if not c:
+        return False
+    c.stop()
+    with _lock:
+        _chats.pop(cid, None)
+    trash = get_store().root / ".studyflow" / "kosz" / "czaty"
+    trash.mkdir(parents=True, exist_ok=True)
+    if c.path().exists():
+        c.path().replace(trash / c.path().name)
+    (chats_dir() / f"{cid}.mcp.json").unlink(missing_ok=True)
+    return True
+
+
+def stop_all():
+    for c in list(_chats.values()):
+        if c.proc:
+            c.stop()
+
+
+def _reaper():
+    while True:
+        time.sleep(60)
+        for c in list(_chats.values()):
+            try:
+                c.close_idle()
+            except Exception:  # noqa: BLE001
+                log.exception("Zamykanie rozmowy")
+
+
+threading.Thread(target=_reaper, name="chat-reaper", daemon=True).start()
+
+
+def subscribe(c: Chat) -> queue.Queue:
+    q: queue.Queue = queue.Queue(maxsize=2000)
+    c.subs.append(q)
+    return q
+
+
+def unsubscribe(c: Chat, q: queue.Queue):
+    if q in c.subs:
+        c.subs.remove(q)
+
+
+def check_token(c: Chat, token: str | None) -> bool:
+    return bool(c.token) and secrets.compare_digest(c.token, token or "")
+
+
+def snapshot(c: Chat) -> dict[str, Any]:
+    with c.lock:
+        return json.loads(json.dumps(c.to_dict()))

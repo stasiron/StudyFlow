@@ -1,0 +1,20 @@
+﻿Zanim zainstalujesz StudyFlow
+
+StudyFlow zamienia nagrania zajęć na tekst, a z tekstu robi lekcje, quizy i ściągi. Działa na Twoim komputerze i bez konta w StudyFlow. Oto uczciwie, co i kiedy łączy się z internetem.
+
+CO ZOSTAJE NA TWOIM KOMPUTERZE
+• Nagrania, transkrypcje, materiały, lekcje i ustawienia — w Twoich folderach.
+• Rozpoznawanie mowy (Whisper) działa lokalnie. Nagrania nigdzie nie są wysyłane.
+• StudyFlow nie zbiera żadnych statystyk ani danych o używaniu (brak telemetrii).
+
+CO IDZIE DO INTERNETU
+• Lekcje i rozmowy z Claude: gdy klikniesz „Zrób lekcje” albo piszesz z Claude, transkrypcje i materiały z tych zajęć trafiają do Claude (firma Anthropic) — z Twojego konta Claude i na warunkach Anthropic, tak jak przy zwykłej pracy z Claude Code.
+• Instalacja pobiera: program uv (astral.sh, przez GitHub), Pythona i biblioteki (PyPI).
+• Rozpoznawanie mowy, jeśli je włączysz, pobiera silnik (PyPI, pytorch.org) i modele mowy (Hugging Face) — kilka GB.
+• Raz dziennie StudyFlow sprawdza na GitHubie, czy jest nowa wersja (można to wyłączyć w Ustawieniach).
+
+CLAUDE
+StudyFlow nie zawiera Claude ani Claude Code. Do lekcji i rozmów potrzebujesz programu Claude Code zainstalowanego z oficjalnego źródła (claude.com/claude-code) i płatnej subskrypcji Claude. „Claude” i „Claude Code” to znaki towarowe Anthropic — StudyFlow nie jest z Anthropic powiązany.
+
+ODINSTALOWANIE
+Ustawienia Windows → Aplikacje → StudyFlow → Odinstaluj. Twoje projekty (nagrania i lekcje) zawsze zostają na dysku.
