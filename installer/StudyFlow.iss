@@ -472,7 +472,8 @@ begin
   if FindFirst(AddBackslash(Dir) + '*', F) then
   try
     repeat
-      if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (F.Name <> '.') and (F.Name <> '..') then
+      if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (F.Attributes and FILE_ATTRIBUTE_REPARSE_POINT = 0)
+        and (F.Name <> '.') and (F.Name <> '..') then
       begin
         Result := FindFileIn(AddBackslash(Dir) + F.Name, Name);
         if Result <> '' then
@@ -612,7 +613,7 @@ begin
   if FindFirst(AddBackslash(Dir) + '*', F) then
   try
     repeat
-      if (F.Name = '.') or (F.Name = '..') then
+      if (F.Name = '.') or (F.Name = '..') or (F.Attributes and FILE_ATTRIBUTE_REPARSE_POINT <> 0) then
         Continue;
       if F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
         Result := Result + DirSize(AddBackslash(Dir) + F.Name)
@@ -710,7 +711,9 @@ begin
       if (F.Name = '.') or (F.Name = '..') or (CompareText(F.Name, 'kopie') = 0) then
         Continue;
       Path := AddBackslash(Dir) + F.Name;
-      if F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+      if F.Attributes and FILE_ATTRIBUTE_REPARSE_POINT <> 0 then
+        RemoveDir(Path)  // samo dowiązanie, nie to, na co wskazuje
+      else if F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
         DelTree(Path, True, True, True)
       else
         DeleteFile(Path);

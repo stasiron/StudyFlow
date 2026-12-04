@@ -224,6 +224,44 @@ def _alive(pid: int) -> bool:
         k32.CloseHandle(ctypes.c_void_p(h))
 
 
+def _process_path(pid: int) -> str:
+    """Pełna ścieżka programu procesu (Windows) albo "" (nie ma go / brak dostępu)."""
+    if sys.platform != "win32" or not pid:
+        return ""
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = ctypes.c_void_p
+    h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buf))
+        ok = k32.QueryFullProcessImageNameW(ctypes.c_void_p(h), 0, buf, ctypes.byref(size))
+        return buf.value if ok else ""
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(h))
+
+
+def _is_studyflow(pid: int) -> bool:
+    """Czy pod tym numerem działa NASZ Python (z folderu tej kopii StudyFlow albo ten sam co nasz).
+    Plik z numerem procesu mógł zostać po awarii, a Windows daje ten numer potem innemu programowi —
+    taki proces nie może zostać zamknięty ani zabity."""
+    if not _alive(pid):
+        return False
+    if sys.platform != "win32":
+        return True
+    path = _process_path(pid).lower()
+    if not path or Path(path).name not in ("python.exe", "pythonw.exe"):
+        return False
+    # .venv\Scripts\python.exe w Windows uruchamia interpreter bazowy (u kopii z instalatora:
+    # %LOCALAPPDATA%\StudyFlow\python) — to jego ścieżkę widzi system
+    dirs = (APP_DIR, Path(sys.executable).parent, Path(getattr(sys, "_base_executable", sys.executable)).parent,
+            Path(sys.base_prefix))
+    return any(path.startswith(str(d).lower().rstrip("\\") + "\\") for d in dirs)
+
+
 def _kill(pid: int) -> None:
     try:
         if sys.platform == "win32":
@@ -247,7 +285,7 @@ def quit_all(timeout: float = 15) -> int:
             port, pid = int(d["port"]), int(d.get("pid") or 0)
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if pid and pid != os.getpid():
+        if pid and pid != os.getpid() and _is_studyflow(pid):
             pids.add(pid)
         if _port_busy(port):
             try:
@@ -258,14 +296,14 @@ def quit_all(timeout: float = 15) -> int:
                 pass
     try:  # okno wyboru projektu nie ma serwera ani stanu do zapisania
         lp = int((RUN_DIR / f"{LAUNCHER_ID}.pid").read_text(encoding="utf-8"))
-        if lp != os.getpid() and _alive(lp):
+        if lp != os.getpid() and _is_studyflow(lp):
             _kill(lp)
     except (OSError, ValueError):
         pass
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and any(_alive(p) for p in pids):
+    while time.monotonic() < deadline and any(_is_studyflow(p) for p in pids):
         time.sleep(0.3)
-    left = [p for p in pids if _alive(p)]
+    left = [p for p in pids if _is_studyflow(p)]
     for p in left:
         _kill(p)
     log.info("Zamykanie StudyFlow: %d okien, dobitych %d", len(pids), len(left))
