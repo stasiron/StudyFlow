@@ -25,6 +25,17 @@ ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włącz
 - **Licencja MIT** i lista licencji użytych części (*Ustawienia → O programie*, plik `THIRD_PARTY_NOTICES.md`).
 - **Nauka wyłącznie po polsku:** nowa opcja *Terminy w lekcjach → wyłącznie polskie — bez angielskich słówek*.
   Lekcje, słowniczek i rozmowa z Claude są wtedy w całości po polsku, bez „(ang. …)”.
+- **Strona nauki na telefonie przez Wi-Fi — z kodem QR.** Nowy przełącznik *Strona lokalnie* na pasku bocznym:
+  zeskanuj kod telefonem w tej samej sieci i gotowe, bez Tailscale. Strona jest tylko do odczytu, odpowiada tylko
+  urządzeniom z Twojej sieci lokalnej i tylko z kluczem z kodu QR — nie jest dostępna z internetu. W sieci
+  publicznej (kawiarnia, akademik) StudyFlow najpierw pyta, czy na pewno, a po zmianie sieci strona sama się wyłącza.
+  Kody QR mają też obie strony w Tailnet.
+- **Twoje dane są bezpieczniejsze przy aktualizacjach:** ustawienia zapisane przez nowszą wersję nie znikają po
+  powrocie do starszej, uszkodzony plik ustawień nie kasuje listy projektów (jest kopia), a deinstalator nigdy
+  nie usuwa kopii zapasowych projektów.
+- **Mniej pracy w tle:** panel nie odpytuje aplikacji, gdy okno jest schowane w zasobniku; nieudany import nagrania
+  nie powtarza się co kilka sekund; log nie rośnie bez końca; zamykanie StudyFlow przy aktualizacji nie dotyka
+  innych programów.
 
 ## Co nowego w 0.6.0
 
