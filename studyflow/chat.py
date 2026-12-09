@@ -4,7 +4,7 @@ Pod spodem oficjalny `claude -p` (Claude Code zalogowany kontem użytkownika), u
 
     claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages
            --permission-mode acceptEdits --allowedTools <czytanie, edycja w folderze zajęć, internet, zapytaj>
-           --mcp-config <mostek pytań> --append-system-prompt <rola korepetytora>
+           --mcp-config <mostek pytań> [--append-system-prompt <dane StudyFlow + prompt bazowy — wg Ustawienia → Claude>]
            (--session-id <uuid> | --resume <uuid>) --name "<Przedmiot - Forma>"
 
 Jeden proces na otwartą rozmowę; wiadomości ucznia idą liniami JSON przez stdin. Po 15 min ciszy proces się
@@ -21,8 +21,10 @@ Rozmowy (bez procesu) leżą w `.studyflow/czaty/<id>.json`.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import queue
 import secrets
 import subprocess
@@ -33,10 +35,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .claude_tools import claude_exe, class_title, clean_env
+from . import notes
+from .claude_tools import _open_console, base_prompt_args, claude_exe, class_title, clean_env
 from .config import PACKAGE_DIR
 from .media import NO_WINDOW
-from .store import LANGS, PL_ONLY_RULE, get_store, new_id
+from .store import get_store, new_id
 from .workspace import ensure_class
 
 log = logging.getLogger("studyflow.chat")
@@ -46,11 +49,19 @@ IDLE_CLOSE_S = 15 * 60
 ASK_POLL_S = 25
 CHAT_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,ToolSearch,mcp__studyflow__zapytaj"
 DENIED_TOOLS = "Bash,AskUserQuestion"
-PROMPT_FILE = PACKAGE_DIR / "resources" / "chat_prompt.md"
 
 server_port: int | None = None   # port panelu (ustawiany z pierwszego zapytania do API czatu)
 _chats: dict[str, "Chat"] = {}
 _lock = threading.RLock()
+
+
+def session_saved(session: str) -> bool:
+    """Czy Claude Code ma zapisaną rozmowę o tym id (~/.claude/projects/<folder>/<id>.jsonl)."""
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    try:
+        return any(base.glob(f"*/{session}.jsonl"))
+    except (OSError, ValueError):
+        return False
 
 
 def chats_dir() -> Path:
@@ -70,6 +81,9 @@ class Chat:
         self.started = False               # czy Claude Code ma już tę rozmowę zapisaną
         self.messages: list[dict] = []
         self.cost = 0.0
+        self.notes = True                  # „Dołącz notatki” (KONTEKST.md) — przy zmianie notatek idą do Claude
+        self.notes_sent = ""               # skrót notatek, które Claude już dostał w tej sesji (żeby nie powtarzać)
+        self.notes_pending = ""            # skrót notatek w bieżącej turze — „wysłane” dopiero po udanej odpowiedzi
         # stan w pamięci
         self.state = "idle"                # idle | thinking | asking
         self.proc: subprocess.Popen | None = None
@@ -91,14 +105,15 @@ class Chat:
     def to_dict(self, full: bool = True) -> dict:
         d = {"id": self.id, "subject": self.subject, "kind": self.kind, "title": self.title or "Nowa rozmowa",
              "created": self.created, "updated": self.updated, "state": self.state,
-             "count": sum(1 for m in self.messages if m["role"] == "user"), "cost": round(self.cost, 4)}
+             "count": sum(1 for m in self.messages if m["role"] == "user"), "cost": round(self.cost, 4),
+             "notes": self.notes}
         if full:
             d["messages"] = self.messages
         return d
 
     def save(self):
         with self.lock:
-            data = {**self.to_dict(), "session": self.session, "started": self.started}
+            data = {**self.to_dict(), "session": self.session, "started": self.started, "notes_sent": self.notes_sent}
             data.pop("state", None)
         p = self.path()
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -113,6 +128,7 @@ class Chat:
         c.title, c.created, c.updated = d.get("title", ""), d.get("created", c.created), d.get("updated", c.updated)
         c.session, c.started = d.get("session") or c.session, bool(d.get("started"))
         c.messages, c.cost = d.get("messages", []), float(d.get("cost") or 0)
+        c.notes, c.notes_sent = d.get("notes", True) is not False, d.get("notes_sent", "")
         for m in c.messages:  # odpowiedź przerwana zamknięciem aplikacji
             if m["role"] == "assistant" and not m.get("done"):
                 m["done"] = True
@@ -158,10 +174,15 @@ class Chat:
                "--include-partial-messages", "--permission-mode", "acceptEdits",
                "--allowedTools", CHAT_TOOLS, "--disallowedTools", DENIED_TOOLS,
                "--mcp-config", str(self._mcp_config()), "--strict-mcp-config",
-               "--append-system-prompt", system_prompt(self.subject, self.kind),
+               *base_prompt_args("chat_base_prompt", self.subject),
                "--name", class_title(self.subject, self.kind)]
-        cmd += ["--resume", self.session] if self.started else ["--session-id", self.session]
+        cmd += self._session_args()
         return cmd
+
+    def _session_args(self) -> list[str]:
+        """--resume tylko dla rozmowy, którą Claude Code ma zapisaną (np. zaczętej w CMD); inaczej nowa o tym id."""
+        return ["--resume", self.session] if self.started or session_saved(self.session) \
+            else ["--session-id", self.session]
 
     def _ensure_proc(self):
         if self.proc and self.proc.poll() is None:
@@ -206,6 +227,7 @@ class Chat:
             if self.proc is not proc:  # zatrzymany przez ucznia (stop) albo zastąpiony nowym
                 return
             self.proc = None
+            self.notes_pending = ""
             if self.state != "idle":
                 err = next((x for x in reversed(self.stderr) if x.strip()), "") if code else ""
                 self._finish_cur(error=f"Claude przerwał pracę{f' (kod {code})' if code else ''}. {err}".strip())
@@ -280,6 +302,9 @@ class Chat:
             if denied:
                 names = sorted({d.get("tool_name", "?") for d in denied})
                 note = "Claude nie mógł użyć: " + ", ".join(names)
+            if not err and self.notes_pending:  # Claude naprawdę dostał notatki
+                self.notes_sent = self.notes_pending
+            self.notes_pending = ""
             self._finish_cur(error=err, note=note)
             self.updated = time.time()
             self.set_state("idle")
@@ -325,23 +350,45 @@ class Chat:
             self.cur = None
             self.emit_msg(m)
             self.set_state("thinking")
-            line = json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}},
-                              ensure_ascii=False)
+            line = json.dumps({"type": "user", "message": {"role": "user", "content": [
+                {"type": "text", "text": self._with_notes(text)}]}}, ensure_ascii=False)
             try:
                 assert self.proc and self.proc.stdin
                 self.proc.stdin.write(line + "\n")
                 self.proc.stdin.flush()
             except (OSError, AssertionError) as e:
+                self.notes_pending = ""
                 self.set_state("idle")
                 raise RuntimeError(f"Nie udało się wysłać wiadomości do Claude: {e}") from None
             self.save()
 
-    def ask(self, question: str, options: list[str], multi: bool) -> str:
-        """Wywoływane przez mostek MCP: nowe pytanie do ucznia (karta w czacie)."""
+    def _with_notes(self, text: str) -> str:
+        """Wiadomość do Claude z notatkami ucznia na początku — tylko gdy zaznaczone i zmieniły się od ostatniego
+        wysłania w tej sesji (Claude pamięta poprzednie). W oknie rozmowy uczeń widzi samą swoją wiadomość."""
+        if not self.notes:
+            return text
+        ctx = notes.for_claude(self.subject, self.kind)
+        digest = hashlib.sha1(ctx.encode()).hexdigest()[:16] if ctx else ""
+        if not ctx or digest == self.notes_sent:
+            return text
+        self.notes_pending = digest
+        return f"{ctx}\n\n---\nWiadomość ucznia:\n{text}"
+
+    def set_notes(self, on: bool):
+        with self.lock:
+            self.notes = bool(on)
+            if not self.notes:
+                self.notes_sent = ""  # po ponownym włączeniu notatki pójdą jeszcze raz
+            self.save()
+
+    def ask(self, question: str, options: list[str], multi: bool, remember: bool = False) -> str:
+        """Wywoływane przez mostek MCP: nowe pytanie do ucznia (karta w czacie). remember — odpowiedź to fakt
+        o uczniu/kursie (termin, zakres…): trafi do notatek KONTEKST.md."""
         with self.lock:
             aid = new_id()
             part = self._part({"type": "ask", "ask_id": aid, "question": question[:500],
-                               "options": [o[:120] for o in options][:6], "multi": bool(multi), "answer": None})
+                               "options": [o[:120] for o in options][:6], "multi": bool(multi), "answer": None,
+                               "remember": bool(remember)})
             self.asks[aid] = {"id": aid, "part": part, "answer": None, "event": threading.Event()}
             self.last_active = time.monotonic()
             self.emit_msg(self.cur)
@@ -366,12 +413,64 @@ class Chat:
             if not a or a["answer"] is not None:
                 raise ValueError("To pytanie jest już zamknięte")
             a["answer"] = a["part"]["answer"] = text.strip()[:2000]
+            if a["part"].get("remember") and a["answer"]:
+                self._save_note(a["part"]["question"], a["answer"])
+                a["part"]["pinned"] = True
             a["event"].set()
             self.last_active = time.monotonic()
             if self.cur:
                 self.emit_msg(self.cur)
             self.set_state("thinking")
             self.save()
+
+    def _save_note(self, heading: str, body: str):
+        try:
+            notes.add(self.subject, self.kind, heading, body, f"rozmowa „{self.title or 'bez tytułu'}”")
+        except OSError:
+            log.exception("Zapis notatki z rozmowy %s", self.id)
+
+    def pin(self, ask_id: str = "", mid: str = "") -> None:
+        """📌 do notatek: odpowiedź na pytanie z karty albo cała wypowiedź Claude."""
+        with self.lock:
+            for m in self.messages:
+                for part in m.get("parts", []):
+                    if ask_id and part.get("type") == "ask" and part.get("ask_id") == ask_id:
+                        if not part.get("answer"):
+                            raise ValueError("Na to pytanie nie ma odpowiedzi")
+                        self._save_note(part["question"], part["answer"])
+                        part["pinned"] = True
+                        self.emit_msg(m)
+                        self.save()
+                        return
+                if mid and m.get("id") == mid and m["role"] == "assistant":
+                    text = "\n\n".join(p["text"].strip() for p in m.get("parts", []) if p.get("type") == "text"
+                                        and p["text"].strip())
+                    if not text:
+                        raise ValueError("Ta wiadomość nie ma tekstu")
+                    self._save_note("Notatka z rozmowy", text)
+                    m["pinned"] = True
+                    self.emit_msg(m)
+                    self.save()
+                    return
+        raise ValueError("Nie ma takiej wiadomości")
+
+    def to_cmd(self) -> dict:
+        """Ta sama rozmowa (sesja Claude Code) w oknie konsoli: `claude --resume <id>` w folderze zajęć.
+        Proces w aplikacji się zamyka; wrócić tu można zawsze — Claude pamięta też część z CMD."""
+        self.stop()
+        folder = ensure_class(get_store(), self.subject, self.kind)
+        with self.lock:
+            # bez `started = True`: gdy w CMD nic nie napiszesz, Claude Code nie zapisze rozmowy — _session_args
+            # sprawdzi to przy następnej wiadomości w aplikacji
+            _open_console(folder, class_title(self.subject, self.kind),
+                          [*self._session_args(), "--permission-mode", "acceptEdits"])
+            self.messages.append({"id": new_id(), "role": "assistant", "parts": [], "ts": time.time(), "done": True,
+                                  "note": "Rozmowa przeniesiona do okna CMD. Możesz tu wrócić — Claude pamięta całość, "
+                                          "ale wiadomości z CMD nie pojawią się w tym oknie. Nie pisz w obu naraz."})
+            self.emit_msg(self.messages[-1])
+            self.updated = time.time()
+            self.save()
+        return {"ok": True, "cwd": str(folder)}
 
     def stop(self):
         with self.lock:
@@ -417,28 +516,6 @@ def _kill(proc: subprocess.Popen):
             proc.kill()
         except OSError:
             pass
-
-
-# ---------------------------------------------------------------- polecenie systemowe (rola korepetytora)
-def system_prompt(subject: str, kind: str) -> str:
-    store = get_store()
-    subj = store.subject(subject) or {"name": subject}
-    lang = store.effective_lang(subject)
-    try:
-        base = PROMPT_FILE.read_text(encoding="utf-8")
-    except OSError:
-        base = ""
-    text = base.replace("{PRZEDMIOT}", subj["name"]).replace("{FORMA}", store.form_name(subject, kind)) \
-        .replace("{JEZYK}", LANGS.get(lang["study_language"], lang["study_language"]))
-    if lang.get("terminology") == "pl-only":
-        text += "\n" + PL_ONLY_RULE
-    # jedna linia i bez znaków specjalnych cmd.exe: na Windows `claude` to claude.cmd, a cmd.exe ucina
-    # argumenty wieloliniowe i rozwija %ZMIENNE%
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("<!--")]
-    flat = " ".join(lines)
-    for ch in '%^"!':
-        flat = flat.replace(ch, "")
-    return flat
 
 
 # ---------------------------------------------------------------- rejestr rozmów

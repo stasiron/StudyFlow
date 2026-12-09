@@ -333,6 +333,58 @@ def _set_window_icon(window) -> None:
         log.info("Nie ustawiono ikony okna: %s", e)
 
 
+def _bring_to_front(window) -> None:
+    """Pokazuje okno na wierzchu. Na Windows wszystko w jednym Invoke na wątku okna: pywebview ustawia `on_top`
+    (Form.TopMost) prosto z wątku, który woła — z wątku serwera/zasobnika to cudzy SetWindowPos na oknie WinForms,
+    a po kliku w powiadomienie „Lekcja gotowa” okno przestało odpowiadać (7.12.2026)."""
+    if sys.platform != "win32":
+        window.restore()
+        window.show()
+        window.on_top = True
+        window.on_top = False
+        return
+    import clr  # noqa: PLC0415, F401
+    from System import Action  # noqa: PLC0415
+    from System.Windows.Forms import FormWindowState  # noqa: PLC0415
+    form = window.native
+
+    def front():
+        if form.WindowState == FormWindowState.Minimized:
+            form.WindowState = FormWindowState.Normal
+        form.Show()
+        form.TopMost = True
+        form.TopMost = False
+        form.Activate()
+    form.Invoke(Action(front))
+
+
+def _hang_watchdog(window, every: float = 10, limit: int = 45) -> None:
+    """Okno nie odpowiada dłużej niż `limit` s → stosy wszystkich wątków do logu (faulthandler działa bez GIL-a,
+    więc zapisze je także przy zakleszczeniu). Daje ślad, gdyby okno znów się zawiesiło."""
+    import faulthandler  # noqa: PLC0415
+    try:
+        import clr  # noqa: PLC0415, F401
+        from System import Action  # noqa: PLC0415
+        out = open(LOG_FILE, "a", encoding="utf-8")  # noqa: SIM115 — otwarty do końca procesu
+    except Exception:  # noqa: BLE001
+        return
+    form = window.native
+
+    def arm():
+        faulthandler.dump_traceback_later(limit, repeat=False, file=out, exit=False)
+
+    def loop():
+        arm()
+        while True:
+            time.sleep(every)
+            try:
+                form.BeginInvoke(Action(arm))  # przestawia licznik dopiero, gdy wątek okna to wykona
+            except Exception:  # noqa: BLE001 — okno zamknięte
+                faulthandler.cancel_dump_traceback_later()
+                return
+    threading.Thread(target=loop, name="hang-watchdog", daemon=True).start()
+
+
 def run_project_window(project: dict, port: int | None = None, view: str = "", hidden: bool = False,
                        updated: bool = False) -> None:
     import webview  # noqa: PLC0415
@@ -359,10 +411,7 @@ def run_project_window(project: dict, port: int | None = None, view: str = "", h
 
     def focus(view: str = ""):
         try:
-            window.restore()
-            window.show()
-            window.on_top = True
-            window.on_top = False
+            _bring_to_front(window)
             if view:  # np. klik w powiadomienie „Lekcja gotowa” → od razu ta lekcja
                 window.evaluate_js(f"location.hash = {json.dumps('#' + view)}")
         except Exception:  # noqa: BLE001
@@ -378,10 +427,7 @@ def run_project_window(project: dict, port: int | None = None, view: str = "", h
         if w is not None:
             try:
                 w.load_url(url)
-                w.restore()
-                w.show()
-                w.on_top = True
-                w.on_top = False
+                _bring_to_front(w)
                 return
             except Exception:  # noqa: BLE001 — okno zamknięte w międzyczasie
                 site_win.clear()
@@ -450,6 +496,9 @@ def run_project_window(project: dict, port: int | None = None, view: str = "", h
             state["hwnd"] = int(window.native.Handle.ToInt64())
         except Exception:  # noqa: BLE001
             pass
+        if sys.platform == "win32" and not state.get("watchdog"):
+            state["watchdog"] = True
+            _hang_watchdog(window)
         if sys.platform == "win32" and tray.icon is None and tray.start():
             notify.fallback = tray.balloon
         if updated and not state.get("updated_note"):

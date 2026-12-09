@@ -9,6 +9,23 @@ forma zajęć (np. wykład, ćwiczenia) → daty, kolokwia, lekcje**. Z Claude r
 **Pomoc w aplikacji:** przy sekcjach w Ustawieniach jest przycisk **?** — otwiera poradnik krok po kroku
 ze zrzutami ekranu (instalacja rozpoznawania mowy, podział na mówców, włączenie Claude).
 
+## Co nowego w 0.7.1
+
+- **„Zrób lekcję” to szybka lekcja:** Claude nigdy nie zatrzymuje się na pytaniach i zawsze zapisuje lekcję —
+  brakujące rzeczy zakłada i wypisuje w lekcji. Dostaje wybrane nagrania, materiały i Twoje notatki. Gdy mimo to
+  lekcja nie powstanie, zobaczysz błąd z wiadomością Claude, a nagranie zostanie „nowe”.
+- **Twój skill do lekcji:** lekcje robi Twój skill Claude Code (domyślnie `/teach`). W *Ustawienia → Claude*
+  ustawisz skill, opcjonalne prompty bazowe i to, jakie dane StudyFlow dołącza.
+- **Notatki dla Claude (`KONTEKST.md`):** fakty o Tobie i kursie (termin zaliczenia, zakres, kalkulator, cele).
+  Gdy Claude w rozmowie zapyta o taki fakt, Twoja odpowiedź zapisuje się sama; inne rzeczy dodasz przyciskiem
+  **do notatek**. Notatki dostaje każda szybka lekcja i rozmowa z zaznaczonym *Dołącz notatki*. Podgląd i edycja:
+  przycisk **Notatki** w rozmowie.
+- **Przejdź do CMD:** bieżąca rozmowa w oknie konsoli — ta sama sesja, Claude pamięta wszystko (przycisk do
+  wyłączenia w *Ustawienia → Claude*).
+- **Usuwanie lekcji** — pojedynczo albo wszystkie z planem kursu, do kosza StudyFlow (dwa pytania przed usunięciem).
+- Poprawki: okno nie zawiesza się po kliknięciu w powiadomienie „Lekcja gotowa”; po usunięciu planu kursu znika też
+  jego stara nawigacja.
+
 ## Co nowego w 0.7.0
 
 - **Prawdziwy instalator Windows** — jeden plik **`StudyFlow-Setup.exe`** i kreator jak w dużych aplikacjach:
@@ -318,4 +335,4 @@ uv run python -m studyflow --no-browser
   w README, potem `git tag vX.Y.Z && git push origin vX.Y.Z` — `.github/workflows/release.yml` zrobi testy,
   instalator, `SHA256SUMS.txt` i GitHub Release. Podpis cyfrowy włącza się sam po dodaniu sekretów
   `SIGN_PFX_BASE64` i `SIGN_PFX_PASSWORD`. `scripts/third_party.py` odświeża tabelę bibliotek w `THIRD_PARTY_NOTICES.md`
-- `site.py` + `templates/site/` — strona nauki; `docs/MODELE_WHISPER.md` — poradnik modeli mowy; `resources/skill/studyflow-teach/` — instrukcje lekcji dla zadania w tle (nie są instalowane jako skill: rozmowa z Claude w folderze nauki działa jak w każdym innym folderze, z Twoimi skillami)
+- `site.py` + `templates/site/` — strona nauki; `docs/MODELE_WHISPER.md` — poradnik modeli mowy; lekcje robi Twój skill Claude Code (domyślnie `/teach`, Ustawienia → Claude), a rozmowa w aplikacji to zwykły Claude — StudyFlow nie dokleja własnych promptów, chyba że wpiszesz prompt bazowy

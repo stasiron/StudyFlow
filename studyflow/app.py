@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, lan, materials, publish, schedule,
+from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, lan, materials, notes, publish, schedule,
                site, study_time, tailnet, updates, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
@@ -207,7 +207,9 @@ def engine_status(refresh: bool = False):
 
 @app.get("/api/status/claude")
 def claude_status(refresh: bool = False):
-    return claude_tools.status(refresh)
+    # dane, które StudyFlow dołącza do lekcji i rozmowy — pokazywane w Ustawienia → Claude
+    return {**claude_tools.status(refresh), "info": {"site": claude_tools.STUDYFLOW_INFO,
+                                                      "lang": claude_tools.lang_info()}}
 
 
 # ------------------------------------------------------------------ przedmioty, plan, terminy
@@ -639,9 +641,12 @@ def save_settings(item: dict = Body(...)):
         for k in ("study_language", "terminology", "class_language", "auto_transcribe", "receive_folder",
                   "receive_minutes", "keep_originals", "match_tolerance_min", "polish_holidays",
                   "backup_recordings", "tailnet_site", "tailnet_panel", "site_repo", "auto_lessons", "notifications",
-                  "keep_in_tray"):
+                  "keep_in_tray", "claude_site_info", "claude_lang_info", "chat_cmd"):
             if k in item:
                 st[k] = item[k]
+        for k in ("lesson_command", "lesson_base_prompt", "chat_base_prompt"):
+            if isinstance(item.get(k), str):
+                st[k] = item[k].strip()[:20000]
         if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
             st["autostart_chat"] = item["autostart_chat"]
         if isinstance(item.get("engine"), dict):
@@ -1022,6 +1027,8 @@ def chat_new(request: Request, item: dict = Body(...)):
         c = chat.create(item.get("subject", ""), item.get("kind", ""))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+    if "notes" in item:
+        c.set_notes(bool(item["notes"]))
     return chat.snapshot(c)
 
 
@@ -1058,6 +1065,52 @@ def chat_stop(cid: str, request: Request):
     return {"ok": True}
 
 
+@app.post("/api/chat/{cid}/notes")
+def chat_notes(cid: str, request: Request, item: dict = Body(...)):
+    """„Dołącz notatki” (KONTEKST.md) w tej rozmowie."""
+    _chat(cid, request).set_notes(bool(item.get("on")))
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/pin")
+def chat_pin(cid: str, request: Request, item: dict = Body(...)):
+    """📌 do notatek: odpowiedź z karty pytania (ask) albo wypowiedź Claude (msg)."""
+    try:
+        _chat(cid, request).pin(str(item.get("ask") or ""), str(item.get("msg") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/cmd")
+def chat_cmd(cid: str, request: Request):
+    """Ta rozmowa w oknie CMD (ta sama sesja Claude Code)."""
+    try:
+        return _chat(cid, request).to_cmd()
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.get("/api/class/{sid}/{kind}/notes")
+def class_notes(sid: str, kind: str):
+    store = get_store()
+    if not store.has_form(sid, kind):
+        raise HTTPException(404, "Nie ma takich zajęć")
+    return {"text": notes.read(sid, kind, store), "file": notes.NOTES_FILE}
+
+
+@app.post("/api/class/{sid}/{kind}/notes")
+def class_notes_save(sid: str, kind: str, item: dict = Body(...)):
+    store = get_store()
+    if not store.has_form(sid, kind):
+        raise HTTPException(404, "Nie ma takich zajęć")
+    text = item.get("text")
+    if not isinstance(text, str) or len(text) > 200_000:
+        raise HTTPException(400, "Niepoprawne notatki")
+    notes.write(sid, kind, text, store)
+    return {"ok": True}
+
+
 @app.post("/api/chat/{cid}/delete")
 def chat_delete(cid: str):
     if not chat.delete(cid):
@@ -1072,7 +1125,8 @@ def chat_ask(cid: str, request: Request, item: dict = Body(...)):
     if not chat.check_token(c, request.headers.get("X-StudyFlow-Token")):
         raise HTTPException(403)
     opts = [str(o) for o in (item.get("options") or []) if str(o).strip()]
-    return {"ask": c.ask(str(item.get("question") or "").strip() or "Pytanie", opts, bool(item.get("multi")))}
+    return {"ask": c.ask(str(item.get("question") or "").strip() or "Pytanie", opts, bool(item.get("multi")),
+                         bool(item.get("remember")))}
 
 
 @app.post("/api/chat/{cid}/ask/{aid}/wait")
@@ -1333,6 +1387,39 @@ def materials_delete(sid: str, kind: str, item: dict = Body(...)):
     return {"ok": True}
 
 
+@app.post("/api/class/{sid}/{kind}/lessons/delete")
+def lessons_delete(sid: str, kind: str, item: dict = Body(...)):
+    """Lekcja/ściąga albo wszystkie lekcje z planem kursu (`all`) — do kosza StudyFlow (.studyflow/kosz/lekcje),
+    nie na stałe. Notatki, misja i postępy (NOTES.md, MISSION.md, learning-records/) zostają."""
+    store = get_store()
+    if not store.has_form(sid, kind):
+        raise HTTPException(404, "Nie ma takich zajęć")
+    folder = store.class_dir(sid, kind)
+    trash = store.root / ".studyflow" / "kosz" / "lekcje" / f"{sid}-{kind}-{datetime.now():%Y%m%d-%H%M%S}"
+    if item.get("all"):
+        moved = [p for p in sorted((folder / "lessons").glob("*.html"))] + \
+            [p for p in (folder / site.COURSE_FILE,) if p.is_file()]
+    else:
+        sub = "reference" if item.get("ref") else "lessons"
+        name = Path(str(item.get("file") or "")).name
+        p = folder / sub / name
+        if not name.endswith(".html") or not p.is_file():
+            raise HTTPException(404, "Nie ma takiej lekcji")
+        moved = [p]
+    for p in moved:
+        dst = trash / p.relative_to(folder)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(p), str(dst))
+    if item.get("all"):
+        def unmark(d):  # nagrania znowu „nowe” — można z nich zrobić lekcje od zera
+            for r in d["recordings"]:
+                if r.get("subject") == sid and r.get("kind") == kind:
+                    r["lessons_made"] = False
+        store.update(unmark)
+    schedule_rebuild()
+    return {"ok": True, "moved": len(moved), "trash": str(trash)}
+
+
 def _course_api(course: dict | None, base: str) -> dict | None:
     if course is None:
         return None
@@ -1465,11 +1552,9 @@ def window_focus(item: dict = Body(default={})):
     """Druga próba uruchomienia aplikacji (albo klik w powiadomienie) pokazuje istniejące okno."""
     fn = window_hooks.get("focus")
     if fn:
+        # w tle: odpowiedź od razu, a druga kopia (czeka 3 s) nie otwiera drugiego okna, gdy okno długo się pokazuje
         view = str((item or {}).get("view") or "")
-        if view:
-            fn(view)
-        else:
-            fn()
+        threading.Thread(target=fn, args=(view,) if view else (), name="focus", daemon=True).start()
     return {"ok": bool(fn)}
 
 
