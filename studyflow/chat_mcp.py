@@ -34,6 +34,10 @@ TOOLS = [{
             "odpowiedzi": {"type": "array", "items": {"type": "string"},
                            "description": "2–5 krótkich propozycji odpowiedzi (przyciski)."},
             "wiele": {"type": "boolean", "description": "Czy uczeń może zaznaczyć kilka odpowiedzi.", "default": False},
+            "zapamietaj": {"type": "boolean", "default": False, "description": (
+                "true, gdy pytasz o fakt o uczniu lub kursie, który przyda się później (termin i forma zaliczenia, "
+                "zakres, dozwolony kalkulator, cele) — odpowiedź trafi do notatek ucznia (KONTEKST.md), które "
+                "dostają kolejne lekcje i rozmowy. false przy ćwiczeniach, quizach i pytaniach na teraz.")},
         },
         "required": ["pytanie"],
     },
@@ -56,7 +60,8 @@ def ask(args: dict, url: str | None = None, token: str | None = None) -> str:
     question = str(args.get("pytanie") or "").strip()
     options = [str(o).strip() for o in (args.get("odpowiedzi") or []) if str(o).strip()][:6]
     try:
-        r = _post(url, token, {"question": question, "options": options, "multi": bool(args.get("wiele"))}, 15)
+        r = _post(url, token, {"question": question, "options": options, "multi": bool(args.get("wiele")),
+                            "remember": bool(args.get("zapamietaj"))}, 15)
         ask_id = r["ask"]
         deadline = time.monotonic() + MAX_WAIT_S
         while time.monotonic() < deadline:

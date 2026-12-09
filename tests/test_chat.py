@@ -152,11 +152,34 @@ def test_create_rejects_unknown_class(proj):
         chat.create("fiz", "nie-ma")
 
 
-def test_system_prompt_is_one_safe_line(proj):
-    p = chat.system_prompt("fiz", "ogolny")
-    assert "\n" not in p and "Fizyka" in p and "zapytaj" in p
-    assert not any(ch in p for ch in '%^"!')
-    assert "{PRZEDMIOT}" not in p and "<!--" not in p
+def test_chat_gets_only_data_and_optional_base_prompt(proj, monkeypatch):
+    """Rozmowa dostaje tylko dane StudyFlow (gdzie zapisywać lekcje, wygląd, język) — każde do wyłączenia —
+    i prompt bazowy, jeśli go wpiszesz. Bez informacji o przedmiocie."""
+    from studyflow import claude_tools
+    monkeypatch.setattr(chat, "server_port", 8765)
+    c = chat.create("fiz", "ogolny")
+    p = c._cmd("claude")[c._cmd("claude").index("--append-system-prompt") + 1]
+    assert "lessons/NNNN-nazwa.html" in p and "_assets/lekcja.css" in p and "Język nauki: polski" in p
+    assert "Fizyka" not in p and "\n" not in p and not any(ch in p for ch in '%^"!')
+
+    proj.update(lambda d: d["settings"].update(claude_lang_info=False))
+    assert "Język nauki" not in claude_tools.context_text("fiz")
+    proj.update(lambda d: d["settings"].update(claude_site_info=False))
+    assert "--append-system-prompt" not in c._cmd("claude")  # wszystko wyłączone → zwykły Claude
+
+    proj.update(lambda d: d["settings"].update(chat_base_prompt='Mów "krótko"!\n100% po polsku'))
+    cmd = c._cmd("claude")
+    assert cmd[cmd.index("--append-system-prompt") + 1] == "Mów krótko 100 po polsku"  # jedna bezpieczna linia
+
+
+def test_lang_info_respects_subject_and_pl_only(proj):
+    from studyflow import claude_tools
+    from studyflow.store import PL_ONLY_RULE
+    assert PL_ONLY_RULE not in claude_tools.lang_info("fiz")
+    proj.update(lambda d: d["settings"].update(terminology="pl-only"))
+    assert PL_ONLY_RULE in claude_tools.lang_info("fiz")
+    proj.update(lambda d: d["subjects"][0].update(terminology="en"))  # przedmiot może mieć własne ustawienie
+    assert "angielskie terminy" in claude_tools.lang_info("fiz")
 
 
 def test_command_new_then_resume(c, monkeypatch):
@@ -262,7 +285,8 @@ def test_mcp_tools_call_waits_for_answer(fake_app, monkeypatch):
     r = chat_mcp.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
         "name": "zapytaj", "arguments": {"pytanie": "Kiedy kartkówka?", "odpowiedzi": ["Jutro", " ", "Za 3 dni"]}}})
     assert r["result"]["content"][0]["text"] == "Uczeń odpowiedział: Za 3 dni"
-    assert calls[0][2] == {"question": "Kiedy kartkówka?", "options": ["Jutro", "Za 3 dni"], "multi": False}
+    assert calls[0][2] == {"question": "Kiedy kartkówka?", "options": ["Jutro", "Za 3 dni"], "multi": False,
+                           "remember": False}
     assert [p for p, _, _ in calls] == ["/api/chat/c1/ask", "/api/chat/c1/ask/a1/wait", "/api/chat/c1/ask/a1/wait"]
 
 
@@ -272,18 +296,13 @@ def test_mcp_bad_token_and_no_url(fake_app):
     assert "brak połączenia" in chat_mcp.ask({"pytanie": "?"}, "", "")
 
 
-def test_polish_only_terminology_reaches_lesson_and_chat(proj):
-    """„Wyłącznie polskie”: zakaz angielskich słówek w poleceniu lekcji i w rozmowie; domyślnie go nie ma."""
+def test_lesson_is_only_the_skill(proj):
+    """„Zrób lekcję” wysyła sam skill (domyślnie /teach) + to, co wpisał użytkownik; prompt bazowy tylko z ustawień."""
     from studyflow import claude_tools
-    from studyflow.store import PL_ONLY_RULE, TERMINOLOGY
-    assert "pl-only" in TERMINOLOGY
-    assert PL_ONLY_RULE not in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
-    assert "wyłącznie po polsku" not in chat.system_prompt("fiz", "ogolny")
-
-    proj.update(lambda d: d["settings"].update(terminology="pl-only"))
-    assert PL_ONLY_RULE in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
-    p = chat.system_prompt("fiz", "ogolny")
-    assert "wyłącznie po polsku" in p and "\n" not in p and not any(ch in p for ch in '%^"!')
-
-    proj.update(lambda d: d["subjects"][0].update(terminology="en"))  # przedmiot może mieć własne ustawienie
-    assert PL_ONLY_RULE not in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
+    assert claude_tools.lesson_input() == "/teach"
+    assert claude_tools.lesson_input("więcej zadań", "quiz 3/5") == "/teach quiz 3/5 więcej zadań"
+    proj.update(lambda d: d["settings"].update(claude_site_info=False, claude_lang_info=False))
+    assert claude_tools.base_prompt_args("lesson_base_prompt", "fiz") == []
+    proj.update(lambda d: d["settings"].update(lesson_command="moj-skill", lesson_base_prompt="Krótko."))
+    assert claude_tools.lesson_input() == "/moj-skill"
+    assert claude_tools.base_prompt_args("lesson_base_prompt", "fiz") == ["--append-system-prompt", "Krótko."]

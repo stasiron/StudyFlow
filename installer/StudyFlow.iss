@@ -1,6 +1,6 @@
 ﻿; StudyFlow — kreator instalacji i odinstalowania (Inno Setup 6.7+).
 ;
-; Kompilacja:  ISCC installer\StudyFlow.iss [/DAppVersion=0.7.0] [/DUvVersion=… /DUvSha256=…]
+; Kompilacja:  ISCC installer\StudyFlow.iss [/DAppVersion=0.7.1] [/DUvVersion=… /DUvSha256=…]
 ; Wynik:       dist\StudyFlow-Setup.exe
 ;
 ; Co robi:
@@ -17,7 +17,7 @@
   #error Potrzebny Inno Setup 6.7 lub nowszy (CreateCustomForm z rozmiarem, ExecAndLogOutput)
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.7.0"
+  #define AppVersion "0.7.1"
 #endif
 #ifndef UvVersion
   #define UvVersion "0.13.10"

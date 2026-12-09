@@ -70,14 +70,11 @@ def test_rebuild_writes_course_page_and_nav_data(env, cls):  # noqa: F811
 
 def test_prompt_modes(env, cls):  # noqa: F811
     from studyflow import claude_tools
-    p = claude_tools.lesson_prompt("fiz", "ogolny", [], "")
     assert claude_tools.lesson_mode("fiz", "ogolny", None) == "plan"
-    assert "Ułóż plan całego kursu" in p and "TYLKO lekcję 1" in p
     _course(cls, [{"n": "1", "title": "A", "file": None}])
     assert claude_tools.lesson_mode("fiz", "ogolny", None) == "extend"
-    assert "Dopisz do planu" in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
-    p = claude_tools.lesson_prompt("fiz", "ogolny", [], "", "2", "quiz 3/5, znaki")
-    assert "TYLKO lekcję 2" in p and "quiz 3/5, znaki" in p and '"done": true' in p
+    assert claude_tools.lesson_mode("fiz", "ogolny", "2") == "next"
+    assert claude_tools.lesson_input("", "quiz 3/5, znaki") == "/teach quiz 3/5, znaki"
 
 
 def test_next_lesson_endpoint_validates(env, cls, monkeypatch):  # noqa: F811
@@ -95,3 +92,75 @@ def test_next_lesson_endpoint_validates(env, cls, monkeypatch):  # noqa: F811
     assert calls[0][4:] == ("2", "ok")
     info = app_mod.class_info("fiz", "ogolny")["course"]
     assert info["next"] == "2" and info["lessons"][0]["path"].endswith("lessons/0001-a.html")
+
+
+def test_delete_lessons_goes_to_trash(env, cls, monkeypatch):  # noqa: F811
+    """Usuwanie lekcji: pojedyncza albo wszystkie z planem kursu — do kosza StudyFlow; notatki i postępy zostają."""
+    from fastapi import HTTPException
+
+    from studyflow import app as app_mod
+    monkeypatch.setattr(app_mod, "schedule_rebuild", lambda *a: None)
+    for n in ("0001-a.html", "0002-b.html", "0003-c.html"):
+        _lesson(cls, n)
+    _course(cls, [{"n": "1", "title": "A", "file": "0001-a.html"}])
+    (cls / "NOTES.md").write_text("notatki", encoding="utf-8")
+    trash = env.root / ".studyflow" / "kosz" / "lekcje"
+
+    assert app_mod.lessons_delete("fiz", "ogolny", {"file": "0002-b.html"})["moved"] == 1
+    assert not (cls / "lessons" / "0002-b.html").exists() and list(trash.rglob("0002-b.html"))
+    with pytest.raises(HTTPException):  # tylko pliki z lessons/ — bez wychodzenia poza folder
+        app_mod.lessons_delete("fiz", "ogolny", {"file": "../NOTES.md"})
+    with pytest.raises(HTTPException):
+        app_mod.lessons_delete("fiz", "ogolny", {"file": "0002-b.html"})
+
+    r = app_mod.lessons_delete("fiz", "ogolny", {"all": True})
+    assert r["moved"] == 3  # 0001, 0003 i kurs.json
+    assert not list((cls / "lessons").glob("*.html")) and not (cls / "kurs.json").exists()
+    assert (cls / "NOTES.md").read_text(encoding="utf-8") == "notatki"
+
+
+def test_rebuild_drops_stale_course_js(env, cls):  # noqa: F811
+    """Plan kursu usunięty → kurs.js też znika (stary wprowadzał w błąd nawigację i Claude przy nowej lekcji)."""
+    from studyflow import site
+    _course(cls, [{"n": "1", "title": "A", "file": None}])
+    site.rebuild(env)
+    assert (cls / "kurs.js").exists()
+    (cls / "kurs.json").unlink()
+    site.rebuild(env)
+    assert not (cls / "kurs.js").exists()
+
+
+def _fake_claude(monkeypatch, write):
+    """lesson_job bez prawdziwego Claude: `write(folder)` udaje to, co zapisał, a wynik to pytania."""
+    from studyflow import claude_tools, jobs
+
+    def run_proc(job, cmd, cwd, env, on_line, stdin_text):
+        write(cwd)
+        on_line(json.dumps({"type": "result", "result": "Zanim zrobię lekcję, mam pytania: 1. Kiedy egzamin?"}))
+        return 0
+    monkeypatch.setattr(claude_tools, "claude_exe", lambda: "claude")
+    monkeypatch.setattr(jobs, "_run_proc", run_proc)
+    monkeypatch.setattr(jobs, "start_background", lambda job, fn: (fn(job), job)[1])
+    monkeypatch.setattr("studyflow.site.rebuild", lambda *a, **k: None)
+
+
+def _ref(folder):
+    (folder / "reference" / "sciaga.html").write_text("<title>S</title>", encoding="utf-8")
+
+
+@pytest.mark.parametrize("writes,ok", [(None, False), (_ref, False), (lambda f: _lesson(f, "0001-a.html"), True)])
+def test_lesson_job_without_new_lesson_fails(env, cls, monkeypatch, writes, ok):  # noqa: F811
+    """Claude skończył samymi pytaniami (albo zrobił tylko ściągę) → błąd z jego treścią, a nagranie nie jest
+    oznaczane jako przerobione. Liczy się tylko nowa albo zmieniona lekcja w lessons/."""
+    from studyflow import claude_tools
+    tr = "przedmioty/fiz/ogolny/transkrypcje/t.md"
+    env.update(lambda d: d["recordings"].append({"id": "r1", "subject": "fiz", "kind": "ogolny", "transcript": tr}))
+    _lesson(cls, "0000-stara.html")  # lekcja sprzed zadania — sama w sobie nie jest sukcesem
+    _fake_claude(monkeypatch, lambda folder: writes and writes(folder))
+    if ok:
+        claude_tools.lesson_job("fiz", "ogolny", [tr])
+    else:
+        with pytest.raises(RuntimeError, match="nie zapisał lekcji.*Kiedy egzamin"):
+            claude_tools.lesson_job("fiz", "ogolny", [tr])
+    assert env.snapshot()["recordings"][0].get("lessons_made", False) is ok
+
