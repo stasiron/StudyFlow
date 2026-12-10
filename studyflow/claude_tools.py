@@ -4,8 +4,8 @@
   piszesz ręcznie, ta sama rozmowa jest widoczna w aplikacji Claude na telefonie.
 - open_remote_server: okno z `claude remote-control` w folderze danych — z telefonu
   zaczynasz wiele rozmów naraz.
-- lesson_job: `claude -p` w tle, który robi lekcje według instrukcji z resources/skill/studyflow-teach
-  (wklejonych do polecenia — w folderze nauki nie ma żadnych plików StudyFlow dla Claude).
+- lesson_job: `claude -p` w tle, w folderze zajęć, z samym poleceniem skilla (domyślnie `/teach`) — bez
+  promptu StudyFlow. Prompt bazowy (Ustawienia → Claude) dokleja się tylko, gdy go wpiszesz.
 """
 from __future__ import annotations
 
@@ -17,19 +17,39 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
-from . import jobs, materials
+from . import jobs, notes
 from .media import NO_WINDOW
 from .config import active_project
 from .store import LANGS, PL_ONLY_RULE, TERMINOLOGY, get_store
 from .site import COURSE_FILE
-from .workspace import ensure_class, skill_text
+from .workspace import ensure_class
 
 log = logging.getLogger("studyflow.claude")
 
 LESSON_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"
+DEFAULT_LESSON_COMMAND = "/teach"
+
+# Dane dla Claude (lekcje i rozmowa): gdzie zapisywać, żeby lekcja była w panelu i na stronie nauki, i jak ma
+# wyglądać. Absolutne minimum — bez pedagogiki i bez informacji o przedmiocie. Widoczne w Ustawienia → Claude.
+# Bez cudzysłowów, %, ^ i ! (idzie jedną linią przez cmd.exe), dlatego atrybuty HTML bez cudzysłowów.
+STUDYFLOW_INFO = """StudyFlow — gdzie zapisywać, żeby było widać w panelu i na stronie nauki:
+- Bieżący folder to folder tych zajęć. Lekcje: lessons/NNNN-nazwa.html (NNNN = kolejny numer, np. 0003). Ściągi: reference/nazwa.html. Postępy: learning-records/, notatki: NOTES.md.
+- Panel i strona biorą nazwę lekcji z <title>, a datę zajęć (do grupowania po dniach) z <meta name=studyflow-source content=RRRR-MM-DD>.
+- Wygląd StudyFlow: w <head> <link rel=stylesheet href=../../../../_assets/lekcja.css>, treść w <main>, na górze <header class=lesson-head> z <div class=kicker> i <h1>. Ramki: div.goal, div.key, div.warn, div.ask (nagłówek w <span class=box-title>). Wzory: KaTeX z CDN + ../../../../_assets/math.js. Ćwiczenia: ../../../../_assets/quiz.js (div.quiz > div.q data-answer=nr od 0 > p.q-prompt, div.q-options z przyciskami, div.q-explain), check.js (div.check data-answer data-tol), checklist.js (ol.checklist data-id).
+- Plan kursu (opcjonalnie): kurs.json = {title, lessons: [{n, title, goal, file, done}]} — file to nazwa pliku z lessons/ albo null; panel pokazuje go jako spis lekcji.
+- Notatki ucznia (fakty: termin zaliczenia, zakres, cele): KONTEKST.md — czytaj, nie zmieniaj.
+- Nie zmieniaj index.html, kurs.js, _assets/ ani studyflow.json — StudyFlow je przebudowuje."""
+
+# Tylko dla „Zrób lekcję” (claude -p w tle) = szybka lekcja: zero pytań, zawsze lekcja. Pytać może tylko rozmowa.
+# Dodawane zawsze, niezależnie od przełączników w Ustawienia → Claude.
+LESSON_HEADLESS_RULE = ("To jest szybka lekcja w tle: NIE zadawaj uczniowi żadnych pytań i nie czekaj na odpowiedzi — "
+                        "nikt ich nie przeczyta. Zawsze zrób i zapisz lekcję w lessons/, nieważne czego brakuje "
+                        "(cel, termin zaliczenia, pliki): przyjmij rozsądne założenia i krótko wypisz je w lekcji. "
+                        "Bez nowego pliku w lessons/ zadanie jest nieudane.")
 
 
 @lru_cache(maxsize=1)
@@ -83,16 +103,47 @@ def status(refresh: bool = False) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- nazwy w linii poleceń
+# Konsola to `cmd /k claude …` (albo `wt … cmd /k …`), a na Windows `claude` bywa też claude.cmd — wtedy argumenty
+# czyta cmd.exe. Nazwy przedmiotów, form i projektu wpisuje użytkownik (albo przychodzą ze studyflow.json w folderze
+# projektu), więc do linii poleceń idą tylko bezpieczne znaki: & | < > ^ % ! " ; ( ) i nowe linie cmd.exe lub wt
+# wzięłyby za polecenia, a wiodący „-” claude wziąłby za opcję.
+_SAFE_PUNCT = set(" .:+#@-_")
+_SAFE_LETTERS = {"Lu", "Ll", "Lt", "Nd"}  # bez Lm itp.: Windows zamienia niektóre na " przy kodowaniu ANSI
+_CMD_META = re.compile(r'[&|<>^%!";\r\n]')
+
+
+def safe_name(text: str, fallback: str = "StudyFlow") -> str:
+    """Nazwa do linii poleceń: litery, cyfry, spacje i . : + # @ - _ (inne znaki → „-”), bez wiodącego „-”."""
+    out = "".join(ch if ch in _SAFE_PUNCT or (ch.isalnum() and (ch.isascii() or unicodedata.category(ch) in
+                                                                  _SAFE_LETTERS)) else "-" for ch in text or "")
+    out = " ".join(out.split()).lstrip("-.: ")
+    return out[:120].rstrip() or fallback
+
+
+def _check_args(exe: str, args: list[str]) -> None:
+    """Ostatnia linia obrony: żaden argument dla cmd.exe nie może zawierać jego znaków specjalnych
+    (poza świadomym `||` w open_root_chat)."""
+    for a in args:
+        if a not in ("||", exe) and _CMD_META.search(a):
+            raise RuntimeError(f"Niedozwolone znaki w poleceniu dla konsoli: {a[:60]!r}")
+
+
+def _wt_escape(text: str) -> str:
+    return text.replace(";", "\\;")  # wt dzieli polecenia na „;”
+
+
 def _open_console(cwd: Path, title: str, args: list[str]) -> None:
     exe = claude_exe()
     if not exe:
         raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`). Zainstaluj: https://claude.com/claude-code")
     env = clean_env()
     if sys.platform == "win32":
+        _check_args(exe, args)
         wt = shutil.which("wt")
         if wt:
-            subprocess.Popen([wt, "-w", "new", "new-tab", "--title", title, "-d", str(cwd), "cmd", "/k", exe, *args],
-                             env=env)
+            subprocess.Popen([wt, "-w", "new", "new-tab", "--title", _wt_escape(title), "-d", _wt_escape(str(cwd)),
+                              "cmd", "/k", exe, *args], env=env)
         else:
             subprocess.Popen(["cmd", "/k", exe, *args], cwd=str(cwd), env=env,
                              creationflags=subprocess.CREATE_NEW_CONSOLE)
@@ -112,7 +163,8 @@ def _sh(s: str) -> str:
 
 def class_title(subject_id: str, kind: str) -> str:
     subj = get_store().subject(subject_id) or {"name": subject_id}
-    return f"{subj['name']} - {get_store().form_name(subject_id, kind)}"  # zwykły myślnik: bezpieczny w cmd.exe
+    form = safe_name(get_store().form_name(subject_id, kind), kind)
+    return safe_name(f"{safe_name(subj['name'], subject_id)} - {form}")  # zwykły myślnik: bezpieczny w cmd.exe
 
 
 def open_terminal(subject_id: str, kind: str) -> dict:
@@ -125,7 +177,7 @@ def open_terminal(subject_id: str, kind: str) -> dict:
 
 def subject_title(subject_id: str) -> str:
     subj = get_store().subject(subject_id) or {"name": subject_id}
-    return f"{subj['name']} - cały przedmiot"  # zwykły myślnik: bezpieczny w cmd.exe
+    return safe_name(f"{safe_name(subj['name'], subject_id)} - cały przedmiot")
 
 
 def open_subject_terminal(subject_id: str) -> dict:
@@ -143,7 +195,7 @@ def open_subject_terminal(subject_id: str) -> dict:
 def session_name() -> str:
     """Nazwa rozmowy/serwera Remote Control tego projektu (widoczna w aplikacji Claude na telefonie)."""
     proj = active_project()
-    return f"StudyFlow - {proj['name']}" if proj else "StudyFlow"  # zwykły myślnik: bezpieczny w cmd.exe
+    return safe_name(f"StudyFlow - {safe_name(proj['name'], 'projekt')}") if proj else "StudyFlow"
 
 
 def open_remote_server() -> dict:
@@ -229,64 +281,78 @@ def lesson_mode(subject_id: str, kind: str, next_n: str | None) -> str:
     return "extend" if (folder / COURSE_FILE).is_file() else "plan"
 
 
-def _task_text(mode: str, folder: Path, next_n: str | None, feedback: str) -> str:
-    course = folder / COURSE_FILE
-    if mode == "plan":
-        return (
-            "ZADANIE: (1) Ułóż plan całego kursu z tego materiału — zwykle 8–12 krótkich lekcji, od podstaw do "
-            f"zadań typu kolokwialnego — i zapisz go w {course} (format w instrukcjach, sekcja „Plan kursu”). "
-            "(2) Zrób TYLKO lekcję 1 (plik HTML + wpis „file” w kurs.json). Pozostałe lekcje zostaw w planie z "
-            "\"file\": null — student poprosi o każdą osobno, po przerobieniu poprzedniej. Nie twórz ich plików.")
-    if mode == "extend":
-        return (
-            f"ZADANIE: Kurs już istnieje ({course}). Dopisz do planu lekcje obejmujące nowe zajęcia z listy poniżej "
-            "(\"file\": null). Możesz poprawić kolejność, tytuły i cele lekcji jeszcze nieprzygotowanych; lekcji, które "
-            "już mają plik, nie zmieniaj. Nie twórz plików lekcji — student poprosi o nie po kolei.")
-    fb = feedback.strip() or "(student nie napisał nic — przyjmij, że poprzednia lekcja poszła dobrze)"
-    return (
-        f"ZADANIE: Zrób TYLKO lekcję {next_n} z planu kursu {course}.\n"
-        f"Feedback studenta po poprzedniej lekcji:\n{fb}\n\n"
-        "Najpierw: zapisz z tego feedbacku learning-record do poprzedniej lekcji i oznacz ją w kurs.json "
-        "\"done\": true. Dopasuj lekcję do feedbacku (to, co było trudne, powtórz w nowym ujęciu; to, co poszło "
-        "gładko, tylko krótko przypomnij). Jeśli feedback to uzasadnia, popraw też plan dalszych, jeszcze "
-        f"nieprzygotowanych lekcji. Potem napisz lekcję {next_n} i wpisz jej plik w kurs.json. Innych lekcji nie twórz.")
+def flat_prompt(text: str) -> str:
+    """Prompt w jednej linii, bez znaków specjalnych cmd.exe — na Windows `claude` to claude.cmd, a cmd.exe ucina
+    argumenty wieloliniowe i rozwija %ZMIENNE% (dotyczy --append-system-prompt)."""
+    flat = " ".join(ln.strip() for ln in (text or "").splitlines() if ln.strip())
+    for ch in '%^"!':
+        flat = flat.replace(ch, "")
+    # bez spacji subprocess nie ujmie argumentu w cudzysłów, a wtedy cmd.exe wykonałby np. „a&calc”
+    if " " not in flat and "\t" not in flat:
+        flat = re.sub(r"[&|<>]", "", flat)
+    return flat
 
 
-def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str,
-                  next_n: str | None = None, feedback: str = "") -> str:
-    """Zadanie dla `claude -p` (bez instrukcji lekcji — te dokleja lesson_job)."""
-    store = get_store()
-    subj = store.subject(subject_id) or {"name": subject_id}
-    lang = store.effective_lang(subject_id)
-    folder = store.class_dir(subject_id, kind)
-    mode = lesson_mode(subject_id, kind, next_n)
-    if mode == "next":
-        tlist = f"- wszystkie w {folder / 'transkrypcje'} (weź te, których dotyczy lekcja {next_n})"
-    else:
-        tlist = "\n".join(f"- {store.root / t}" for t in transcripts) or \
-            "- (brak — tym razem oprzyj lekcje na materiałach poniżej)"
-    mats = materials.list_materials(store, subject_id, kind)
-    mlist = "\n".join(
-        f"- {store.root / m['path']}" + (f"  (tekst: {store.root / m['text_path']})" if m["text_path"] else "")
-        for m in mats) or "- (brak)"
-    glossary = (subj.get("glossary") or "").strip() or "(brak)"
-    return (
-        f"Kurs z zajęć: {subj['name']} – {store.form_name(subject_id, kind)}.\n\n"
-        f"{_task_text(mode, folder, next_n, feedback)}\n\n"
-        f"Przestrzeń nauki (pracuj tylko w niej): {folder}\n"
-        f"Transkrypcje:\n{tlist}\n\n"
-        f"Materiały wrzucone przez studenta (folder materialy/, najnowsze pierwsze) — przejrzyj je i wykorzystaj "
-        f"te, które dotyczą opracowywanych zajęć. Podfoldery to podział studenta (np. „Wejściówki”, „Protokoły”): "
-        f"nazwa folderu mówi, do czego służy materiał:\n{mlist}\n\n"
-        f"Ustawienia: język zajęć — {LANGS[lang['class_language']]}; język nauki (lekcji) — "
-        f"{LANGS[lang['study_language']]}; terminologia — {TERMINOLOGY[lang['terminology']]}.\n"
-        f"{PL_ONLY_RULE + chr(10) if lang['terminology'] == 'pl-only' else ''}"
-        f"Słowniczek / słowa kluczowe przedmiotu podane przez studenta:\n{glossary}\n\n"
-        "Pracujesz bez rozmowy z użytkownikiem (tryb w tle): nie zadawaj pytań — jeśli MISSION.md jest pusty, "
-        "zapisz roboczą misję wynikającą z przedmiotu i zaznacz w NOTES.md, że użytkownik ma ją potwierdzić. "
-        "Na końcu wypisz listę utworzonych lub zmienionych plików.\n"
-        + (f"\nDodatkowe życzenia użytkownika: {extra.strip()}\n" if extra.strip() else "")
-    )
+def lang_info(subject_id: str | None = None) -> str:
+    """Język nauki i terminologia (z ustawień przedmiotu albo globalnych) — jako dane, bez instrukcji."""
+    lang = get_store().effective_lang(subject_id)
+    text = (f"Język nauki: {LANGS.get(lang['study_language'], lang['study_language'])}; "
+            f"terminy: {TERMINOLOGY.get(lang['terminology'], lang['terminology'])}.")
+    return text + (" " + PL_ONLY_RULE if lang["terminology"] == "pl-only" else "")
+
+
+def context_text(subject_id: str | None = None) -> str:
+    """Dane StudyFlow dla Claude według przełączników w Ustawienia → Claude (oba domyślnie włączone)."""
+    st = get_store().settings
+    parts = []
+    if st.get("claude_site_info", True):
+        parts.append(STUDYFLOW_INFO)
+    if st.get("claude_lang_info", True):
+        parts.append(lang_info(subject_id))
+    return "\n".join(parts)
+
+
+def base_prompt_args(key: str, subject_id: str | None = None, always: str = "") -> list[str]:
+    """`--append-system-prompt`: dane StudyFlow (context_text) + prompt bazowy z ustawień (lesson_base_prompt /
+    chat_base_prompt, domyślnie pusty) + `always` (niezależnie od ustawień). Gdy wszystko puste — nic nie dodajemy."""
+    text = flat_prompt("\n".join((context_text(subject_id), get_store().settings.get(key) or "", always)))
+    return ["--append-system-prompt", text] if text else []
+
+
+def lesson_command() -> str:
+    """Polecenie skilla, który robi lekcję (Ustawienia → Claude), domyślnie /teach."""
+    cmd = (get_store().settings.get("lesson_command") or "").strip() or DEFAULT_LESSON_COMMAND
+    return cmd if cmd.startswith("/") else "/" + cmd
+
+
+def skill_found(command: str, folder: Path) -> bool:
+    """Czy skill z `command` jest w ~/.claude albo w folderze zajęć (skilli z wtyczek tu nie sprawdzamy)."""
+    name = command.lstrip("/").split()[0] if command.strip("/ ") else ""
+    if not name or ":" in name:
+        return True
+    for base in (Path.home() / ".claude", folder / ".claude"):
+        if (base / "skills" / name / "SKILL.md").is_file() or (base / "commands" / f"{name}.md").is_file():
+            return True
+    return False
+
+
+def lesson_input(extra: str = "", feedback: str = "") -> str:
+    """Co dostaje `claude -p`: samo polecenie skilla + to, co sam(a) wpisałeś (feedback, życzenia)."""
+    args = " ".join(t.strip() for t in (feedback, extra) if t and t.strip())
+    return f"{lesson_command()} {args}".strip()
+
+
+def _lessons_state(folder: Path) -> dict[str, float]:
+    """Lekcje w lessons/ i ich czasy zmiany — zdjęcie przed pracą Claude, do porównania po niej."""
+    try:
+        return {p.name: p.stat().st_mtime for p in (folder / "lessons").glob("*.html")}
+    except OSError:
+        return {}
+
+
+def _wrote_lesson(folder: Path, before: dict[str, float]) -> bool:
+    """Czy w lessons/ jest nowa lekcja albo zmieniona treść którejś (ściąga w reference/ się nie liczy)."""
+    return any(before.get(name) != mtime for name, mtime in _lessons_state(folder).items())
 
 
 def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = "",
@@ -297,23 +363,37 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
     if not exe:
         raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`).")
     store = get_store()
-    ensure_class(store, subject_id, kind)
+    folder = ensure_class(store, subject_id, kind)
     mode = lesson_mode(subject_id, kind, next_n)
-    what = {"plan": "Plan kursu i lekcja 1", "extend": "Nowe zajęcia w planie", "next": f"Lekcja {next_n}"}[mode]
-    title = f"{what}: " + class_title(subject_id, kind)
+    # next_n pochodzi z kurs.json (pisze go Claude) — też przez safe_name, bo tytuł idzie do `claude --name`
+    title = safe_name((f"Lekcja {next_n}: " if next_n else "Lekcja: ") + class_title(subject_id, kind))
     job = jobs._register(jobs.Job("lesson", title, {"subject": subject_id, "kind": kind, "mode": mode,
                                                      "transcripts": transcripts, **(meta or {})}))
-    task = lesson_prompt(subject_id, kind, transcripts, extra, next_n, feedback)
-    prompt = f"{task}\n---\nInstrukcje tworzenia lekcji (stosuj je):\n\n{skill_text()}\n"
+    prompt = lesson_input(extra, feedback)
+    # przez stdin (linia poleceń cmd.exe ma limit ~8 tys. znaków): wybrane nagrania i notatki ucznia
+    blocks = [prompt]
+    if transcripts:
+        blocks.append("Transkrypcje, z których zrobić tę lekcję (wybrane przez ucznia):\n"
+                      + "\n".join(f"- {store.root / t}" for t in transcripts))
+    context = notes.for_claude(subject_id, kind, store)
+    if context:
+        blocks.append(context)
+    stdin_text = "\n\n".join(blocks)
 
     def run(job: jobs.Job):
         # polecenie idzie przez stdin: na Windows `claude` to claude.CMD, a cmd.exe ucina
         # argumenty wieloliniowe
         cmd = [exe, "-p", "--permission-mode", "acceptEdits", "--allowedTools", LESSON_TOOLS,
-               "--output-format", "stream-json", "--verbose", "--name", title]
-        job.log("[polecenie]\n" + task + "\n(+ instrukcje tworzenia lekcji StudyFlow)")
+               "--output-format", "stream-json", "--verbose", "--name", title, *base_prompt_args("lesson_base_prompt", subject_id, LESSON_HEADLESS_RULE)]
+        job.log("[polecenie]\n" + prompt
+                + (f"\n(+ {len(transcripts)} wybranych transkrypcji)" if transcripts else "")
+                + (f"\n(+ notatki ucznia z {notes.NOTES_FILE})" if context else ""))
+        if not skill_found(prompt, folder):
+            job.log(f"⚠ Nie widzę skilla {prompt.split()[0]} w ~/.claude/skills — jeśli go nie masz, ustaw inny "
+                    "w Ustawienia → Claude.")
         job.progress = None
         job.set_stage("Claude pracuje…")
+        before = _lessons_state(folder)
         final: dict = {}
 
         def on_line(line: str):
@@ -338,7 +418,7 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
                 final.update(ev)
             jobs._changed()
 
-        code = jobs._run_proc(job, cmd, cwd=store.root, env=clean_env(), on_line=on_line, stdin_text=prompt)
+        code = jobs._run_proc(job, cmd, cwd=folder, env=clean_env(), on_line=on_line, stdin_text=stdin_text)
         if job.status == "cancelled":
             return
         job.result = {"text": final.get("result", ""), "cost_usd": final.get("total_cost_usd"),
@@ -348,6 +428,10 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
         denied = final.get("permission_denials") or []
         if denied:
             job.log(f"⚠ Odmówiono {len(denied)} narzędzi: " + ", ".join(d.get("tool_name", "?") for d in denied))
+        if not _wrote_lesson(folder, before):
+            # Claude skończył bez lekcji (np. samymi pytaniami) — to nie sukces; nagranie zostaje „nowe”
+            said = " ".join((final.get("result") or "").split())
+            raise RuntimeError("Claude nie zapisał lekcji" + (f". Napisał: {said[:400]}" if said else "."))
 
         def mark(d):
             for r in d["recordings"]:

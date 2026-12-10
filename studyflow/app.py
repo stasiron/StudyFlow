@@ -15,13 +15,14 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, lan, materials, publish, schedule,
+from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, lan, materials, notes, publish, schedule,
                site, study_time, tailnet, updates, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
@@ -101,14 +102,58 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="StudyFlow", version=__version__, lifespan=lifespan)
 
 
+# ------------------------------------------------------------------ dwa originy: panel i strony nauki
+# Panel i jego API: http://127.0.0.1:<port>. Strony nauki (/nauka — lekcje pisane przez Claude, materiały HTML
+# z internetu): http://localhost:<port> — INNY origin. Skrypt w lekcji nie może więc wołać API panelu (Origin się
+# nie zgadza) ani sięgać do okna panelu, choć panel pokazuje lekcję w ramce. Jedyny wyjątek: /api/study-time
+# (czas nauki z czas.js). Zły nagłówek Host (np. DNS rebinding) → 403.
+PANEL_HOST = "127.0.0.1"
+CONTENT_HOST = "localhost"
+CONTENT_API = "/api/study-time"
+
+
+def _hostname(host: str) -> str:
+    return host.rsplit(":", 1)[0].lower() if host and not host.startswith("[") else (host or "").lower()
+
+
+def access_check(method: str, path: str, query: str, headers) -> tuple[int, str] | None:
+    """None — wpuszczamy; (403, powód) — odmowa; (307, adres) — przekierowanie na właściwy origin."""
+    host = (headers.get("host") or "").strip().lower()
+    name = _hostname(host)
+    origin = (headers.get("origin") or "").strip().lower()
+    fetch_site = (headers.get("sec-fetch-site") or "").lower()
+    if path == "/nauka" or path.startswith("/nauka/"):
+        if name == CONTENT_HOST:
+            return None
+        if name == PANEL_HOST and method in ("GET", "HEAD"):  # stare linki i zakładki → origin stron nauki
+            return 307, f"http://{CONTENT_HOST}:{host.rsplit(':', 1)[-1]}{path}" + (f"?{query}" if query else "")
+        return 403, "Nieprawidłowy adres"
+    if name == CONTENT_HOST:
+        # ze stron nauki wolno tylko zgłosić czas nauki (sendBeacon z czas.js, ten sam origin)
+        if path == CONTENT_API and method == "POST" and origin in ("", f"http://{host}"):
+            return None
+        if path == "/" and method == "GET":
+            return 307, f"http://{PANEL_HOST}:{host.rsplit(':', 1)[-1]}/"
+        return 403, "Zabronione"
+    if name != PANEL_HOST:
+        return 403, "Nieprawidłowy adres"
+    # panel: zapytania tylko z samego panelu (albo bez Origin — okno, curl, mostek MCP)
+    if origin and origin != f"http://{host}":
+        return 403, "Zabronione"
+    if fetch_site in ("cross-site", "same-site"):
+        return 403, "Zabronione"
+    return None
+
+
 @app.middleware("http")
 async def local_only(request: Request, call_next):
-    """Panel działa tylko lokalnie: odrzucamy zapytania wysłane z innych stron w przeglądarce."""
-    origin = request.headers.get("origin")
-    if origin and request.method != "GET":
-        host = origin.split("://", 1)[-1].split(":", 1)[0]
-        if host not in ("127.0.0.1", "localhost"):
-            return JSONResponse({"detail": "Zabronione"}, status_code=403)
+    """Panel działa tylko lokalnie: odrzucamy zapytania z innych stron (także ze stron nauki — patrz wyżej)."""
+    verdict = access_check(request.method, request.url.path, request.url.query, request.headers)
+    if verdict:
+        code, info = verdict
+        if code == 307:
+            return Response(status_code=307, headers={"Location": info, "Cache-Control": "no-store"})
+        return JSONResponse({"detail": info}, status_code=code)
     response = await call_next(request)
     # po aktualizacji aplikacji przeglądarka ma pobrać nowy panel i świeże strony nauki
     response.headers.setdefault("Cache-Control", "no-cache")
@@ -117,9 +162,28 @@ async def local_only(request: Request, call_next):
 
 app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
+# Dopisywany do każdej strony HTML z /nauka. W ramce panelu (inny origin) podaje panelowi tytuł i ścieżkę strony
+# oraz sygnał aktywności (do licznika czasu nauki) — przez postMessage tylko do originu panelu. Nic poza tym.
+FRAME_SCRIPT = """<script>(function(){if(window.parent===window)return;
+var P=location.protocol+'//127.0.0.1:'+location.port,t=0;
+function post(m){m.sf=1;try{parent.postMessage(m,P)}catch(e){}}
+function page(){post({type:'page',path:location.pathname,title:document.title||''})}
+if(document.readyState!=='loading')page();else document.addEventListener('DOMContentLoaded',page);
+addEventListener('load',page);addEventListener('hashchange',page);
+['mousemove','mousedown','keydown','scroll','wheel','touchstart'].forEach(function(e){addEventListener(e,function(){
+var n=Date.now();if(n-t>2000){t=n;post({type:'act'})}},{passive:true,capture:true})});})();</script>"""
+_HTML_EXT = (".html", ".htm")
+
+
+def inject_frame_script(html: bytes) -> bytes:
+    low = html.lower()
+    i = low.rfind(b"</body>")
+    script = FRAME_SCRIPT.encode("utf-8")
+    return html[:i] + script + html[i:] if i >= 0 else html + script
+
 
 class DataStatic(StaticFiles):
-    """Serwuje aktualny folder danych (może się zmienić w ustawieniach)."""
+    """Serwuje aktualny folder danych (może się zmienić w ustawieniach) — tylko na originie stron nauki."""
 
     def __init__(self):
         super().__init__(directory=None, check_dir=False, html=True)
@@ -131,7 +195,13 @@ class DataStatic(StaticFiles):
         self.all_directories = self.get_directories()
         if path.startswith(".studyflow") or path.endswith("studyflow.json"):
             raise HTTPException(404)
-        return await super().get_response(path, scope)
+        response = await super().get_response(path, scope)
+        file = getattr(response, "path", None)
+        if isinstance(response, FileResponse) and file and str(file).lower().endswith(_HTML_EXT):
+            body = inject_frame_script(Path(file).read_bytes())
+            response = Response(body, media_type="text/html; charset=utf-8", status_code=response.status_code)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 app.mount("/nauka", DataStatic(), name="nauka")
@@ -207,7 +277,9 @@ def engine_status(refresh: bool = False):
 
 @app.get("/api/status/claude")
 def claude_status(refresh: bool = False):
-    return claude_tools.status(refresh)
+    # dane, które StudyFlow dołącza do lekcji i rozmowy — pokazywane w Ustawienia → Claude
+    return {**claude_tools.status(refresh), "info": {"site": claude_tools.STUDYFLOW_INFO,
+                                                      "lang": claude_tools.lang_info()}}
 
 
 # ------------------------------------------------------------------ przedmioty, plan, terminy
@@ -639,9 +711,12 @@ def save_settings(item: dict = Body(...)):
         for k in ("study_language", "terminology", "class_language", "auto_transcribe", "receive_folder",
                   "receive_minutes", "keep_originals", "match_tolerance_min", "polish_holidays",
                   "backup_recordings", "tailnet_site", "tailnet_panel", "site_repo", "auto_lessons", "notifications",
-                  "keep_in_tray"):
+                  "keep_in_tray", "claude_site_info", "claude_lang_info", "chat_cmd"):
             if k in item:
                 st[k] = item[k]
+        for k in ("lesson_command", "lesson_base_prompt", "chat_base_prompt"):
+            if isinstance(item.get(k), str):
+                st[k] = item[k].strip()[:20000]
         if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
             st["autostart_chat"] = item["autostart_chat"]
         if isinstance(item.get("engine"), dict):
@@ -1022,6 +1097,8 @@ def chat_new(request: Request, item: dict = Body(...)):
         c = chat.create(item.get("subject", ""), item.get("kind", ""))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+    if "notes" in item:
+        c.set_notes(bool(item["notes"]))
     return chat.snapshot(c)
 
 
@@ -1058,6 +1135,52 @@ def chat_stop(cid: str, request: Request):
     return {"ok": True}
 
 
+@app.post("/api/chat/{cid}/notes")
+def chat_notes(cid: str, request: Request, item: dict = Body(...)):
+    """„Dołącz notatki” (KONTEKST.md) w tej rozmowie."""
+    _chat(cid, request).set_notes(bool(item.get("on")))
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/pin")
+def chat_pin(cid: str, request: Request, item: dict = Body(...)):
+    """📌 do notatek: odpowiedź z karty pytania (ask) albo wypowiedź Claude (msg)."""
+    try:
+        _chat(cid, request).pin(str(item.get("ask") or ""), str(item.get("msg") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/cmd")
+def chat_cmd(cid: str, request: Request):
+    """Ta rozmowa w oknie CMD (ta sama sesja Claude Code)."""
+    try:
+        return _chat(cid, request).to_cmd()
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from None
+
+
+@app.get("/api/class/{sid}/{kind}/notes")
+def class_notes(sid: str, kind: str):
+    store = get_store()
+    if not store.has_form(sid, kind):
+        raise HTTPException(404, "Nie ma takich zajęć")
+    return {"text": notes.read(sid, kind, store), "file": notes.NOTES_FILE}
+
+
+@app.post("/api/class/{sid}/{kind}/notes")
+def class_notes_save(sid: str, kind: str, item: dict = Body(...)):
+    store = get_store()
+    if not store.has_form(sid, kind):
+        raise HTTPException(404, "Nie ma takich zajęć")
+    text = item.get("text")
+    if not isinstance(text, str) or len(text) > 200_000:
+        raise HTTPException(400, "Niepoprawne notatki")
+    notes.write(sid, kind, text, store)
+    return {"ok": True}
+
+
 @app.post("/api/chat/{cid}/delete")
 def chat_delete(cid: str):
     if not chat.delete(cid):
@@ -1072,7 +1195,8 @@ def chat_ask(cid: str, request: Request, item: dict = Body(...)):
     if not chat.check_token(c, request.headers.get("X-StudyFlow-Token")):
         raise HTTPException(403)
     opts = [str(o) for o in (item.get("options") or []) if str(o).strip()]
-    return {"ask": c.ask(str(item.get("question") or "").strip() or "Pytanie", opts, bool(item.get("multi")))}
+    return {"ask": c.ask(str(item.get("question") or "").strip() or "Pytanie", opts, bool(item.get("multi")),
+                         bool(item.get("remember")))}
 
 
 @app.post("/api/chat/{cid}/ask/{aid}/wait")
@@ -1318,6 +1442,9 @@ def materials_open(sid: str, kind: str, item: dict = Body(...)):
         raise HTTPException(404, "Nie ma takiego pliku")
     if item.get("reveal") and sys.platform == "win32":
         subprocess.Popen(["explorer", "/select,", str(p)])
+    elif not materials.may_open(p):
+        raise HTTPException(400, f"Plików {p.suffix} StudyFlow nie otwiera — to mógłby być program, który by się "
+                                 "uruchomił. Użyj „Pokaż w Eksploratorze”.")
     else:
         _system_open(p)
     return {"ok": True}
@@ -1331,6 +1458,39 @@ def materials_delete(sid: str, kind: str, item: dict = Body(...)):
     _retarget(base, item.get("name", ""), None)
     schedule_rebuild()
     return {"ok": True}
+
+
+@app.post("/api/class/{sid}/{kind}/lessons/delete")
+def lessons_delete(sid: str, kind: str, item: dict = Body(...)):
+    """Lekcja/ściąga albo wszystkie lekcje z planem kursu (`all`) — do kosza StudyFlow (.studyflow/kosz/lekcje),
+    nie na stałe. Notatki, misja i postępy (NOTES.md, MISSION.md, learning-records/) zostają."""
+    store = get_store()
+    if not store.has_form(sid, kind):
+        raise HTTPException(404, "Nie ma takich zajęć")
+    folder = store.class_dir(sid, kind)
+    trash = store.root / ".studyflow" / "kosz" / "lekcje" / f"{sid}-{kind}-{datetime.now():%Y%m%d-%H%M%S}"
+    if item.get("all"):
+        moved = [p for p in sorted((folder / "lessons").glob("*.html"))] + \
+            [p for p in (folder / site.COURSE_FILE,) if p.is_file()]
+    else:
+        sub = "reference" if item.get("ref") else "lessons"
+        name = Path(str(item.get("file") or "")).name
+        p = folder / sub / name
+        if not name.endswith(".html") or not p.is_file():
+            raise HTTPException(404, "Nie ma takiej lekcji")
+        moved = [p]
+    for p in moved:
+        dst = trash / p.relative_to(folder)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(p), str(dst))
+    if item.get("all"):
+        def unmark(d):  # nagrania znowu „nowe” — można z nich zrobić lekcje od zera
+            for r in d["recordings"]:
+                if r.get("subject") == sid and r.get("kind") == kind:
+                    r["lessons_made"] = False
+        store.update(unmark)
+    schedule_rebuild()
+    return {"ok": True, "moved": len(moved), "trash": str(trash)}
 
 
 def _course_api(course: dict | None, base: str) -> dict | None:
@@ -1422,13 +1582,13 @@ window_hooks: dict[str, Any] = {}
 
 
 @app.post("/api/window/site")
-def window_site(item: dict = Body(default={})):
+def window_site(request: Request, item: dict = Body(default={})):
     """Strona nauki w osobnym oknie StudyFlow (w trybie przeglądarki — panel otwiera nową kartę)."""
     path = study_time.clean_path(item.get("path") or "index.html") or "index.html"
     fn = window_hooks.get("open_site")
     if fn:
         fn(path)
-    return {"ok": bool(fn), "url": "/nauka/" + path}
+    return {"ok": bool(fn), "url": f"http://{CONTENT_HOST}:{request.url.port}/nauka/" + quote(path)}
 
 
 @app.post("/api/study-time")
@@ -1465,11 +1625,9 @@ def window_focus(item: dict = Body(default={})):
     """Druga próba uruchomienia aplikacji (albo klik w powiadomienie) pokazuje istniejące okno."""
     fn = window_hooks.get("focus")
     if fn:
+        # w tle: odpowiedź od razu, a druga kopia (czeka 3 s) nie otwiera drugiego okna, gdy okno długo się pokazuje
         view = str((item or {}).get("view") or "")
-        if view:
-            fn(view)
-        else:
-            fn()
+        threading.Thread(target=fn, args=(view,) if view else (), name="focus", daemon=True).start()
     return {"ok": bool(fn)}
 
 

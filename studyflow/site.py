@@ -261,6 +261,8 @@ def rebuild(store: Store | None = None, out: Path | None = None, public: bool = 
                               "recordings": sum(len(v["recordings"]) for _, v in cd["days"])})
                 if cd["course"] is not None:
                     _write_text(dest(folder / COURSE_JS), _course_js(cd["course"]))
+                else:  # plan usunięty — stary kurs.js wprowadzałby w błąd nawigację i Claude
+                    dest(folder / COURSE_JS).unlink(missing_ok=True)
                 for les in cd["lessons"]:
                     recent.append({**les, "href": f"{SUBJECTS_DIR}/{s['id']}/{k}/lessons/{les['file']}",
                                    "subject": s["name"], "subject_id": s["id"], "kind": k})

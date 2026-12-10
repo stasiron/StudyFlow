@@ -74,6 +74,12 @@ DEFAULT_DATA: dict[str, Any] = {
         "auto_lessons": True,         # „Komplet” na zajęciach → StudyFlow sam robi lekcję (automation.py)
         "notifications": True,        # powiadomienia Windows (lekcja gotowa, transkrypcja gotowa w tle)
         "keep_in_tray": True,         # zamknięcie okna chowa StudyFlow do zasobnika — praca trwa w tle
+        "lesson_command": "/teach",   # „Zrób lekcję” = sam ten skill Claude Code (w folderze zajęć)
+        "lesson_base_prompt": "",     # opcjonalny prompt bazowy do lekcji (--append-system-prompt); pusty = brak
+        "chat_base_prompt": "",       # opcjonalny prompt bazowy do rozmowy w aplikacji; pusty = brak
+        "claude_site_info": True,     # dołączaj dane StudyFlow: gdzie zapisywać lekcje, wygląd (claude_tools.STUDYFLOW_INFO)
+        "claude_lang_info": True,     # dołączaj język nauki i terminologię
+        "chat_cmd": True,             # w rozmowie przycisk „Przejdź do CMD” (ta sama sesja w oknie konsoli)
         "engine": {
             "model": "large-v3",
             "device": "auto",         # auto | cuda | cpu

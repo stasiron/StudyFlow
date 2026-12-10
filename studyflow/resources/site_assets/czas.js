@@ -3,9 +3,10 @@
  * Liczy tylko aktywny czas: strona jest widoczna, okno ma fokus i w ostatnich minutach coś robiłeś
  * (mysz, klawiatura, przewijanie). Co 30 s wysyła sumę do StudyFlow (/api/study-time).
  * Na stronie opublikowanej w internecie albo w Tailnet nic nie robi (adres nie zaczyna się od /nauka/).
+ * W ramce czytnika panelu też nie: tam czas liczy panel (ramka ma inny origin i nie widzi fokusu panelu).
  */
 (function () {
-  if (window.__sfTime || location.pathname.indexOf('/nauka/') !== 0) return;
+  if (window.__sfTime || location.pathname.indexOf('/nauka/') !== 0 || window.parent !== window) return;
   window.__sfTime = true;
   var IDLE = 3 * 60 * 1000, TICK = 5000, FLUSH = 30000;
   var path = decodeURIComponent(location.pathname.slice('/nauka/'.length)) || 'index.html';
