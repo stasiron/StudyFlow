@@ -173,19 +173,16 @@ Znalazłeś lukę? Zobacz [SECURITY.md](SECURITY.md).
 ## Architektura
 
 ```mermaid
-flowchart TB
-    subgraph win["Okno aplikacji (pywebview)"]
-        UI["Panel: panel.js · plan.js · chat.js"]
-    end
-    UI <-->|HTTP 127.0.0.1| API["FastAPI · studyflow/app.py"]
-    API --> Store[("studyflow.json<br/>folder projektu")]
-    API --> Jobs["Kolejka zadań · jobs.py"]
-    Jobs --> Engine["WhisperX w osobnym środowisku<br/>engine.py · engine_worker.py"]
-    Jobs --> Claude["Claude Code CLI<br/>claude_tools.py · chat.py"]
-    API --> Site["Strona nauki · site.py<br/>Jinja2 → HTML"]
-    Site --> LAN["Wi-Fi z QR · lan.py"]
-    Site --> TS["Tailnet · tailnet.py"]
-    Site --> Pub["GitHub/Vercel · publish.py"]
+flowchart LR
+    UI["🪟 Panel<br/>pywebview"] <-->|127.0.0.1| API["⚙️ FastAPI<br/>app.py"]
+    API --> Store[("studyflow.json")]
+    API --> Jobs["Kolejka<br/>jobs.py"]
+    Jobs --> Engine["🎙️ WhisperX<br/>engine.py"]
+    Jobs --> Claude["✨ Claude Code<br/>chat.py"]
+    API --> Site["📚 Strona nauki<br/>site.py"]
+    Site --> LAN["Wi-Fi + QR"]
+    Site --> TS["Tailnet"]
+    Site --> Pub["GitHub / Vercel"]
 ```
 
 | Warstwa | Technologia |
