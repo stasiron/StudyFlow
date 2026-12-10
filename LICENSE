@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----------------------------------------------------------------------------
-This license covers StudyFlow's own code only. Parts based on third-party work
-(e.g. the lesson instructions adapted from Matt Pocock's /teach skill) and the
-libraries installed with StudyFlow keep their own licenses — see
-THIRD_PARTY_NOTICES.md. StudyFlow is not affiliated with Anthropic; "Claude"
-and "Claude Code" are trademarks of Anthropic, PBC.
