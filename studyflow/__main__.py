@@ -422,7 +422,7 @@ def run_project_window(project: dict, port: int | None = None, view: str = "", h
 
     def open_site(path: str):
         """Strona nauki w drugim oknie (jedno na projekt — kolejne otwarcie tylko zmienia stronę)."""
-        url = f"http://127.0.0.1:{port}/nauka/{quote(path)}"
+        url = f"http://localhost:{port}/nauka/{quote(path)}"  # origin stron nauki ≠ origin panelu (app.access_check)
         w = site_win.get("w")
         if w is not None:
             try:

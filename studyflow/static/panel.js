@@ -168,6 +168,10 @@ function daysUntil(dateStr) { return Math.round((parseISO(dateStr) - parseISO(S.
 function countdown(dateStr) { const n = daysUntil(dateStr); return n < 0 ? "minęło" : n === 0 ? "dziś" : n === 1 ? "jutro" : n < 5 ? `za ${n} dni` : `za ${n} dni`; }
 const plural = (n, one, few, many) => `${n} ${n === 1 ? one : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) ? few : many}`;
 const readerHref = (path) => "#czytaj/" + path.split("/").map(encodeURIComponent).join("/");
+// Strony nauki (lekcje od Claude, materiały HTML) mają własny origin: localhost zamiast 127.0.0.1 (app.access_check).
+// Skrypt w lekcji nie sięga więc do API ani do okna panelu — rozmawia z panelem tylko przez postMessage (tytuł, ścieżka).
+const CONTENT_ORIGIN = `${location.protocol}//localhost:${location.port}`;
+const naukaUrl = (path) => `${CONTENT_ORIGIN}/nauka/` + path.split("/").map(encodeURIComponent).join("/");
 const go = (hash) => { location.hash = hash; };
 function sel(name, options, value, attrs = {}) {
   return h("select", { name, ...attrs }, Object.entries(options).map(([v, l]) => h("option", { value: v, selected: String(v) === String(value) }, l)));
@@ -814,7 +818,7 @@ function matTile(s, kind, m, virtual = false) {
   const file = parts.pop();
   const openSys = (reveal) => api(matApi(s.id, kind, "/open"), "POST", { name: m.name, reveal });
   const open = () => (m.viewable ? go(readerHref(m.path)) : openSys(false));
-  const url = "/nauka/" + m.path.split("/").map(encodeURIComponent).join("/");
+  const url = naukaUrl(m.path);
   const thumb = m.type === "image" && m.ext !== "heic" ? h("img", { src: url, alt: "", loading: "lazy" })
     : h("div", { class: "glyph" }, icon(MAT_TYPE[m.type] || "doc"), h("span", {}, m.ext.toUpperCase() || "PLIK"));
   const unread = OFFICE_TYPES.includes(m.type) && !m.text_path;
@@ -862,44 +866,52 @@ async function openTerminal(sid, kind) {
 // ================================================================= CZYTNIK (lekcje, transkrypcje, strona nauki)
 function viewReader(r) {
   const path = r.raw.slice("czytaj/".length) || "index.html";
-  const src = "/nauka/" + path;
-  const title = h("span", { class: "title" }, "");
+  const src = `${CONTENT_ORIGIN}/nauka/` + path;
+  const cur = { path: (() => { try { return decodeURIComponent(path); } catch { return path; } })(), act: 0 };
+  const title = h("span", { class: "title" }, cur.path.split("/").pop());
   const frame = h("iframe", { src, title: "Strona nauki" });
-  frame.addEventListener("load", () => { try { title.textContent = frame.contentDocument.title || ""; } catch { /* inna domena */ } });
-  readerTimer(frame);
-  const curPath = () => { try { const p = frame.contentWindow.location.pathname; if (p.startsWith("/nauka/")) return decodeURIComponent(p.slice(7)); } catch { /* */ } return path; };
+  // ramka ma inny origin — tytuł, ścieżkę i aktywność podaje skrypt dopisywany przez serwer (app.FRAME_SCRIPT)
+  const onMsg = (e) => {
+    const d = e.data;
+    if (e.origin !== CONTENT_ORIGIN || e.source !== frame.contentWindow || !d || d.sf !== 1) return;
+    if (d.type === "page" && typeof d.path === "string" && d.path.startsWith("/nauka/")) {
+      try { cur.path = decodeURIComponent(d.path.slice(7)) || "index.html"; } catch { /* */ }
+      title.textContent = String(d.title || "").slice(0, 200) || cur.path.split("/").pop();
+    } else if (d.type === "act") cur.act = Date.now();
+  };
+  window.addEventListener("message", onMsg);
+  readerTimer(frame, cur, () => window.removeEventListener("message", onMsg));
   const ownWindow = async () => {
-    const r = await api("/api/window/site", "POST", { path: curPath() });
-    if (!r.ok) window.open(r.url, "_blank");
+    const r = await api("/api/window/site", "POST", { path: cur.path });
+    if (!r.ok) window.open(r.url, "_blank", "noopener");
     if (history.length > 1) history.back(); else go("#dzis");
   };
   return h("div", { class: "page wide" }, h("div", { class: "reader" },
     h("div", { class: "bar" },
       btn("Wróć", () => (history.length > 1 ? history.back() : go("#dzis")), "ghost sm", "back"),
       title, h("span", { class: "grow" }),
-      btn("Odśwież", () => frame.contentWindow.location.reload(), "ghost sm", "refresh"),
+      btn("Odśwież", () => { frame.src = naukaUrl(cur.path); }, "ghost sm", "refresh"),
       btn("Osobne okno", ownWindow, "ghost sm", "layers", { title: "Otwórz stronę nauki w osobnym oknie — panel zostaje obok" }),
       h("a", { class: "btn ghost sm", href: src, target: "_blank", rel: "noopener", title: "Otwórz w przeglądarce (np. do druku)" }, icon("external"), "W przeglądarce")),
     frame));
 }
 
-// Czas nauki dla PDF-ów, zdjęć i innych plików w czytniku (strony HTML liczą się same przez _assets/czas.js)
-function readerTimer(frame) {
+// Czas nauki w czytniku panelu (każda strona w ramce; czas.js liczy tylko poza ramką — w osobnym oknie i przeglądarce)
+function readerTimer(frame, cur, done) {
   let acc = 0, last = Date.now(), lastAct = Date.now();
   const act = () => { lastAct = Date.now(); };
   ["mousemove", "keydown", "wheel", "mousedown"].forEach((e) => document.addEventListener(e, act, { passive: true }));
   window.addEventListener("blur", act);  // klik w PDF przenosi fokus do ramki — to też aktywność
   const flush = () => {
     const sec_ = Math.round(acc / 1000); acc = 0;
-    let p = null; try { p = decodeURIComponent(frame.contentWindow.location.pathname.slice(7)); } catch { /* */ }
-    if (sec_ >= 1 && p) navigator.sendBeacon("/api/study-time", new Blob([JSON.stringify({ path: p, seconds: sec_ })], { type: "application/json" }));
+    if (sec_ >= 1 && cur.path) navigator.sendBeacon("/api/study-time", new Blob([JSON.stringify({ path: cur.path, seconds: sec_ })], { type: "application/json" }));
   };
   let n = 0;
   const t = setInterval(() => {
     const now = Date.now();
-    if (!document.body.contains(frame)) { flush(); clearInterval(t); return; }
-    let self = false; try { self = !!frame.contentWindow.__sfTime; } catch { /* */ }
-    if (!self && document.visibilityState === "visible" && document.hasFocus() && now - lastAct < 10 * 60000) acc += Math.min(now - last, 10000);
+    if (!document.body.contains(frame)) { flush(); clearInterval(t); done(); return; }
+    if (cur.act > lastAct) lastAct = cur.act;  // ruch myszy / klawiatura w ramce (postMessage)
+    if (document.visibilityState === "visible" && document.hasFocus() && now - lastAct < 10 * 60000) acc += Math.min(now - last, 10000);
     last = now;
     if (++n % 6 === 0) flush();
   }, 5000);

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
@@ -102,16 +103,47 @@ def status(refresh: bool = False) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- nazwy w linii poleceń
+# Konsola to `cmd /k claude …` (albo `wt … cmd /k …`), a na Windows `claude` bywa też claude.cmd — wtedy argumenty
+# czyta cmd.exe. Nazwy przedmiotów, form i projektu wpisuje użytkownik (albo przychodzą ze studyflow.json w folderze
+# projektu), więc do linii poleceń idą tylko bezpieczne znaki: & | < > ^ % ! " ; ( ) i nowe linie cmd.exe lub wt
+# wzięłyby za polecenia, a wiodący „-” claude wziąłby za opcję.
+_SAFE_PUNCT = set(" .:+#@-_")
+_SAFE_LETTERS = {"Lu", "Ll", "Lt", "Nd"}  # bez Lm itp.: Windows zamienia niektóre na " przy kodowaniu ANSI
+_CMD_META = re.compile(r'[&|<>^%!";\r\n]')
+
+
+def safe_name(text: str, fallback: str = "StudyFlow") -> str:
+    """Nazwa do linii poleceń: litery, cyfry, spacje i . : + # @ - _ (inne znaki → „-”), bez wiodącego „-”."""
+    out = "".join(ch if ch in _SAFE_PUNCT or (ch.isalnum() and (ch.isascii() or unicodedata.category(ch) in
+                                                                  _SAFE_LETTERS)) else "-" for ch in text or "")
+    out = " ".join(out.split()).lstrip("-.: ")
+    return out[:120].rstrip() or fallback
+
+
+def _check_args(exe: str, args: list[str]) -> None:
+    """Ostatnia linia obrony: żaden argument dla cmd.exe nie może zawierać jego znaków specjalnych
+    (poza świadomym `||` w open_root_chat)."""
+    for a in args:
+        if a not in ("||", exe) and _CMD_META.search(a):
+            raise RuntimeError(f"Niedozwolone znaki w poleceniu dla konsoli: {a[:60]!r}")
+
+
+def _wt_escape(text: str) -> str:
+    return text.replace(";", "\\;")  # wt dzieli polecenia na „;”
+
+
 def _open_console(cwd: Path, title: str, args: list[str]) -> None:
     exe = claude_exe()
     if not exe:
         raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`). Zainstaluj: https://claude.com/claude-code")
     env = clean_env()
     if sys.platform == "win32":
+        _check_args(exe, args)
         wt = shutil.which("wt")
         if wt:
-            subprocess.Popen([wt, "-w", "new", "new-tab", "--title", title, "-d", str(cwd), "cmd", "/k", exe, *args],
-                             env=env)
+            subprocess.Popen([wt, "-w", "new", "new-tab", "--title", _wt_escape(title), "-d", _wt_escape(str(cwd)),
+                              "cmd", "/k", exe, *args], env=env)
         else:
             subprocess.Popen(["cmd", "/k", exe, *args], cwd=str(cwd), env=env,
                              creationflags=subprocess.CREATE_NEW_CONSOLE)
@@ -131,7 +163,8 @@ def _sh(s: str) -> str:
 
 def class_title(subject_id: str, kind: str) -> str:
     subj = get_store().subject(subject_id) or {"name": subject_id}
-    return f"{subj['name']} - {get_store().form_name(subject_id, kind)}"  # zwykły myślnik: bezpieczny w cmd.exe
+    form = safe_name(get_store().form_name(subject_id, kind), kind)
+    return safe_name(f"{safe_name(subj['name'], subject_id)} - {form}")  # zwykły myślnik: bezpieczny w cmd.exe
 
 
 def open_terminal(subject_id: str, kind: str) -> dict:
@@ -144,7 +177,7 @@ def open_terminal(subject_id: str, kind: str) -> dict:
 
 def subject_title(subject_id: str) -> str:
     subj = get_store().subject(subject_id) or {"name": subject_id}
-    return f"{subj['name']} - cały przedmiot"  # zwykły myślnik: bezpieczny w cmd.exe
+    return safe_name(f"{safe_name(subj['name'], subject_id)} - cały przedmiot")
 
 
 def open_subject_terminal(subject_id: str) -> dict:
@@ -162,7 +195,7 @@ def open_subject_terminal(subject_id: str) -> dict:
 def session_name() -> str:
     """Nazwa rozmowy/serwera Remote Control tego projektu (widoczna w aplikacji Claude na telefonie)."""
     proj = active_project()
-    return f"StudyFlow - {proj['name']}" if proj else "StudyFlow"  # zwykły myślnik: bezpieczny w cmd.exe
+    return safe_name(f"StudyFlow - {safe_name(proj['name'], 'projekt')}") if proj else "StudyFlow"
 
 
 def open_remote_server() -> dict:
@@ -254,6 +287,9 @@ def flat_prompt(text: str) -> str:
     flat = " ".join(ln.strip() for ln in (text or "").splitlines() if ln.strip())
     for ch in '%^"!':
         flat = flat.replace(ch, "")
+    # bez spacji subprocess nie ujmie argumentu w cudzysłów, a wtedy cmd.exe wykonałby np. „a&calc”
+    if " " not in flat and "\t" not in flat:
+        flat = re.sub(r"[&|<>]", "", flat)
     return flat
 
 
@@ -329,7 +365,8 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
     store = get_store()
     folder = ensure_class(store, subject_id, kind)
     mode = lesson_mode(subject_id, kind, next_n)
-    title = (f"Lekcja {next_n}: " if next_n else "Lekcja: ") + class_title(subject_id, kind)
+    # next_n pochodzi z kurs.json (pisze go Claude) — też przez safe_name, bo tytuł idzie do `claude --name`
+    title = safe_name((f"Lekcja {next_n}: " if next_n else "Lekcja: ") + class_title(subject_id, kind))
     job = jobs._register(jobs.Job("lesson", title, {"subject": subject_id, "kind": kind, "mode": mode,
                                                      "transcripts": transcripts, **(meta or {})}))
     prompt = lesson_input(extra, feedback)

@@ -44,6 +44,18 @@ KIND_OF = {ext: kind for kind, exts in KINDS.items() for ext in exts}
 VIEWABLE = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".txt", ".html", ".htm",
             ".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".mp4", ".webm"}
 EXTRACTABLE = {".docx", ".pptx", ".xlsx", ".odt", ".odp"}
+# „Otwórz w programie” (os.startfile) dla tych plików URUCHAMIA je zamiast pokazać — takich StudyFlow nie otwiera
+# (można je tylko pokazać w Eksploratorze). Materiały bywają z internetu, a .js/.py to też notatki z programowania.
+NO_OPEN = {".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".mjs",
+           ".wsf", ".wsh", ".hta", ".lnk", ".url", ".website", ".scr", ".pif", ".msi", ".msp", ".msix", ".appx",
+           ".appinstaller", ".application", ".appref-ms", ".reg", ".cpl", ".msc", ".inf", ".scf", ".jar", ".py",
+           ".pyw", ".pyz", ".sh", ".settingcontent-ms", ".library-ms", ".search-ms", ".diagcab", ".gadget", ".chm",
+           ".xll", ".iqy", ".slk", ".sys", ".dll", ".ocx", ".drv", ".theme", ".themepack", ".deskthemepack"}
+
+
+def may_open(path: Path) -> bool:
+    """Czy plik wolno otworzyć programem systemowym (a nie uruchomić)."""
+    return path.suffix.lower() not in NO_OPEN
 MAX_XML = 40 << 20  # ochrona przed „bombą zip”
 
 

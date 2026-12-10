@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -101,14 +102,58 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="StudyFlow", version=__version__, lifespan=lifespan)
 
 
+# ------------------------------------------------------------------ dwa originy: panel i strony nauki
+# Panel i jego API: http://127.0.0.1:<port>. Strony nauki (/nauka — lekcje pisane przez Claude, materiały HTML
+# z internetu): http://localhost:<port> — INNY origin. Skrypt w lekcji nie może więc wołać API panelu (Origin się
+# nie zgadza) ani sięgać do okna panelu, choć panel pokazuje lekcję w ramce. Jedyny wyjątek: /api/study-time
+# (czas nauki z czas.js). Zły nagłówek Host (np. DNS rebinding) → 403.
+PANEL_HOST = "127.0.0.1"
+CONTENT_HOST = "localhost"
+CONTENT_API = "/api/study-time"
+
+
+def _hostname(host: str) -> str:
+    return host.rsplit(":", 1)[0].lower() if host and not host.startswith("[") else (host or "").lower()
+
+
+def access_check(method: str, path: str, query: str, headers) -> tuple[int, str] | None:
+    """None — wpuszczamy; (403, powód) — odmowa; (307, adres) — przekierowanie na właściwy origin."""
+    host = (headers.get("host") or "").strip().lower()
+    name = _hostname(host)
+    origin = (headers.get("origin") or "").strip().lower()
+    fetch_site = (headers.get("sec-fetch-site") or "").lower()
+    if path == "/nauka" or path.startswith("/nauka/"):
+        if name == CONTENT_HOST:
+            return None
+        if name == PANEL_HOST and method in ("GET", "HEAD"):  # stare linki i zakładki → origin stron nauki
+            return 307, f"http://{CONTENT_HOST}:{host.rsplit(':', 1)[-1]}{path}" + (f"?{query}" if query else "")
+        return 403, "Nieprawidłowy adres"
+    if name == CONTENT_HOST:
+        # ze stron nauki wolno tylko zgłosić czas nauki (sendBeacon z czas.js, ten sam origin)
+        if path == CONTENT_API and method == "POST" and origin in ("", f"http://{host}"):
+            return None
+        if path == "/" and method == "GET":
+            return 307, f"http://{PANEL_HOST}:{host.rsplit(':', 1)[-1]}/"
+        return 403, "Zabronione"
+    if name != PANEL_HOST:
+        return 403, "Nieprawidłowy adres"
+    # panel: zapytania tylko z samego panelu (albo bez Origin — okno, curl, mostek MCP)
+    if origin and origin != f"http://{host}":
+        return 403, "Zabronione"
+    if fetch_site in ("cross-site", "same-site"):
+        return 403, "Zabronione"
+    return None
+
+
 @app.middleware("http")
 async def local_only(request: Request, call_next):
-    """Panel działa tylko lokalnie: odrzucamy zapytania wysłane z innych stron w przeglądarce."""
-    origin = request.headers.get("origin")
-    if origin and request.method != "GET":
-        host = origin.split("://", 1)[-1].split(":", 1)[0]
-        if host not in ("127.0.0.1", "localhost"):
-            return JSONResponse({"detail": "Zabronione"}, status_code=403)
+    """Panel działa tylko lokalnie: odrzucamy zapytania z innych stron (także ze stron nauki — patrz wyżej)."""
+    verdict = access_check(request.method, request.url.path, request.url.query, request.headers)
+    if verdict:
+        code, info = verdict
+        if code == 307:
+            return Response(status_code=307, headers={"Location": info, "Cache-Control": "no-store"})
+        return JSONResponse({"detail": info}, status_code=code)
     response = await call_next(request)
     # po aktualizacji aplikacji przeglądarka ma pobrać nowy panel i świeże strony nauki
     response.headers.setdefault("Cache-Control", "no-cache")
@@ -117,9 +162,28 @@ async def local_only(request: Request, call_next):
 
 app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
+# Dopisywany do każdej strony HTML z /nauka. W ramce panelu (inny origin) podaje panelowi tytuł i ścieżkę strony
+# oraz sygnał aktywności (do licznika czasu nauki) — przez postMessage tylko do originu panelu. Nic poza tym.
+FRAME_SCRIPT = """<script>(function(){if(window.parent===window)return;
+var P=location.protocol+'//127.0.0.1:'+location.port,t=0;
+function post(m){m.sf=1;try{parent.postMessage(m,P)}catch(e){}}
+function page(){post({type:'page',path:location.pathname,title:document.title||''})}
+if(document.readyState!=='loading')page();else document.addEventListener('DOMContentLoaded',page);
+addEventListener('load',page);addEventListener('hashchange',page);
+['mousemove','mousedown','keydown','scroll','wheel','touchstart'].forEach(function(e){addEventListener(e,function(){
+var n=Date.now();if(n-t>2000){t=n;post({type:'act'})}},{passive:true,capture:true})});})();</script>"""
+_HTML_EXT = (".html", ".htm")
+
+
+def inject_frame_script(html: bytes) -> bytes:
+    low = html.lower()
+    i = low.rfind(b"</body>")
+    script = FRAME_SCRIPT.encode("utf-8")
+    return html[:i] + script + html[i:] if i >= 0 else html + script
+
 
 class DataStatic(StaticFiles):
-    """Serwuje aktualny folder danych (może się zmienić w ustawieniach)."""
+    """Serwuje aktualny folder danych (może się zmienić w ustawieniach) — tylko na originie stron nauki."""
 
     def __init__(self):
         super().__init__(directory=None, check_dir=False, html=True)
@@ -131,7 +195,13 @@ class DataStatic(StaticFiles):
         self.all_directories = self.get_directories()
         if path.startswith(".studyflow") or path.endswith("studyflow.json"):
             raise HTTPException(404)
-        return await super().get_response(path, scope)
+        response = await super().get_response(path, scope)
+        file = getattr(response, "path", None)
+        if isinstance(response, FileResponse) and file and str(file).lower().endswith(_HTML_EXT):
+            body = inject_frame_script(Path(file).read_bytes())
+            response = Response(body, media_type="text/html; charset=utf-8", status_code=response.status_code)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
 
 app.mount("/nauka", DataStatic(), name="nauka")
@@ -1372,6 +1442,9 @@ def materials_open(sid: str, kind: str, item: dict = Body(...)):
         raise HTTPException(404, "Nie ma takiego pliku")
     if item.get("reveal") and sys.platform == "win32":
         subprocess.Popen(["explorer", "/select,", str(p)])
+    elif not materials.may_open(p):
+        raise HTTPException(400, f"Plików {p.suffix} StudyFlow nie otwiera — to mógłby być program, który by się "
+                                 "uruchomił. Użyj „Pokaż w Eksploratorze”.")
     else:
         _system_open(p)
     return {"ok": True}
@@ -1509,13 +1582,13 @@ window_hooks: dict[str, Any] = {}
 
 
 @app.post("/api/window/site")
-def window_site(item: dict = Body(default={})):
+def window_site(request: Request, item: dict = Body(default={})):
     """Strona nauki w osobnym oknie StudyFlow (w trybie przeglądarki — panel otwiera nową kartę)."""
     path = study_time.clean_path(item.get("path") or "index.html") or "index.html"
     fn = window_hooks.get("open_site")
     if fn:
         fn(path)
-    return {"ok": bool(fn), "url": "/nauka/" + path}
+    return {"ok": bool(fn), "url": f"http://{CONTENT_HOST}:{request.url.port}/nauka/" + quote(path)}
 
 
 @app.post("/api/study-time")
