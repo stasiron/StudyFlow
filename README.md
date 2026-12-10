@@ -36,11 +36,11 @@ pytasz Claude w oknie aplikacji albo z telefonu.
 
 ```mermaid
 flowchart LR
-    A["🎙️ Nagranie<br/><sub>dyktafon, telefon, LocalSend</sub>"] --> B["🗓️ Dopasowanie do planu<br/><sub>przedmiot i forma zajęć</sub>"]
-    B --> C["📝 Transkrypcja<br/><sub>WhisperX lokalnie, mówcy</sub>"]
-    C --> D["✨ Lekcja z Claude<br/><sub>quiz, ściąga, słowniczek</sub>"]
-    M["📎 Materiały<br/><sub>slajdy, PDF, zdjęcia tablicy</sub>"] --> D
-    D --> E["📚 Strona nauki<br/><sub>w aplikacji, na telefonie, w sieci</sub>"]
+    A["🎙️ Nagranie"] --> B["🗓️ Dopasowanie<br/>do planu"]
+    B --> C["📝 Transkrypcja<br/>WhisperX"]
+    C --> D["✨ Lekcja<br/>z Claude"]
+    M["📎 Materiały"] --> D
+    D --> E["📚 Strona<br/>nauki"]
 ```
 
 1. **Plan zajęć** układasz raz na semestr. Po nim StudyFlow rozpoznaje godzinę i przedmiot każdego nagrania.
