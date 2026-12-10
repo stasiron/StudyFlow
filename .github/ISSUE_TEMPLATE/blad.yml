@@ -1,0 +1,62 @@
+name: 🐞 Błąd
+description: Coś nie działa tak, jak powinno.
+labels: ["błąd"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Dzięki za zgłoszenie! Luki bezpieczeństwa zgłaszaj prywatnie (zobacz SECURITY.md), nie tutaj.
+  - type: textarea
+    id: opis
+    attributes:
+      label: Co się stało?
+      description: Opisz krótko błąd i czego się spodziewałeś.
+    validations:
+      required: true
+  - type: textarea
+    id: kroki
+    attributes:
+      label: Jak to powtórzyć?
+      placeholder: |
+        1. Otwórz…
+        2. Kliknij…
+        3. Widać…
+    validations:
+      required: true
+  - type: input
+    id: wersja
+    attributes:
+      label: Wersja StudyFlow
+      description: Ustawienia → O programie
+      placeholder: "0.7.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows
+      options: ["Windows 11", "Windows 10", "inny"]
+    validations:
+      required: true
+  - type: dropdown
+    id: obszar
+    attributes:
+      label: Czego dotyczy?
+      multiple: true
+      options:
+        - Instalacja / aktualizacja
+        - Plan zajęć
+        - Nagrania i import
+        - Transkrypcja (WhisperX)
+        - Lekcje z Claude
+        - Rozmowa z Claude
+        - Strona nauki
+        - Telefon / Tailnet / sieć lokalna
+        - Kopie zapasowe
+        - Inne
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (opcjonalnie)
+      description: Fragment `%LOCALAPPDATA%\StudyFlow\studyflow.log`. Usuń ścieżki i nazwy, których nie chcesz pokazywać.
+      render: text

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Luka bezpieczeństwa
+    url: https://github.com/stasiron/StudyFlow/security/advisories/new
+    about: Zgłoś prywatnie, nie w publicznym zgłoszeniu.
+  - name: 📖 Podręcznik
+    url: https://github.com/stasiron/StudyFlow/blob/main/docs/PODRECZNIK.md
+    about: Opis wszystkich funkcji i rozwiązywanie problemów.

@@ -1,5 +1,5 @@
 # Wydanie: git tag vX.Y.Z && git push origin vX.Y.Z
-# → testy → StudyFlow-Setup.exe (Inno Setup) → SHA256SUMS.txt → GitHub Release z opisem z README („Co nowego w X.Y.Z”).
+# → testy → StudyFlow-Setup.exe (Inno Setup) → SHA256SUMS.txt → GitHub Release z opisem z CHANGELOG.md („Co nowego w X.Y.Z”).
 # Aplikacje u użytkowników znajdą to wydanie same (studyflow/updates.py, raz dziennie).
 name: Wydanie
 
@@ -69,7 +69,7 @@ jobs:
         run: |
           $hash = (Get-FileHash dist\StudyFlow-Setup.exe -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText("dist\SHA256SUMS.txt", "$hash  StudyFlow-Setup.exe`n")
-          $readme = Get-Content README.md -Raw -Encoding utf8
+          $readme = Get-Content CHANGELOG.md -Raw -Encoding utf8
           $m = [regex]::Match($readme, "(?ms)^## Co nowego w $([regex]::Escape($env:VERSION))\s*\r?\n(.*?)(?=^## |\z)")
           $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "StudyFlow $env:VERSION" }
           $notes += "`n`n**Instalacja:** pobierz ``StudyFlow-Setup.exe`` i uruchom. Masz już StudyFlow? Aplikacja zaproponuje aktualizację sama (Ustawienia → O programie).`n`nSHA-256 ``StudyFlow-Setup.exe``: ``$hash``"
