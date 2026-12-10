@@ -1,0 +1,22 @@
+name: 💡 Pomysł
+description: Zaproponuj nową funkcję albo zmianę.
+labels: ["pomysł"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Jaki problem to rozwiąże?
+      description: Np. „Po każdym wykładzie muszę ręcznie…”
+    validations:
+      required: true
+  - type: textarea
+    id: rozwiazanie
+    attributes:
+      label: Jak to mogłoby działać?
+    validations:
+      required: true
+  - type: textarea
+    id: inne
+    attributes:
+      label: Coś jeszcze?
+      description: Zrzuty ekranu, przykłady z innych aplikacji, alternatywy.
