@@ -1367,7 +1367,7 @@ function claudePromptsForm() {
       info.lang ? `Teraz: ${info.lang} Przedmiot z własnym ustawieniem języka podaje swoje.` : "Język nauki i terminologia z ustawień Język.")),
     field("Wygląd rozmowy z Claude", sel("chat_view", CHAT_VIEWS, CHAT_VIEWS[st.chat_view] ? st.chat_view : "chat",
       { onchange: async (e) => { await api("/api/settings", "POST", { chat_view: e.target.value }); toast("Zapisano"); refresh(); } }), "wide",
-      "Okno czatu — dymki jak dotąd. Obok siebie — po lewej czat, po prawej czarna konsola z tą samą rozmową: widać, co dokładnie idzie do Claude (polecenie, notatki), i można w niej pisać — odpowiedź pojawi się w obu. Sama konsola — tylko czarne okno, jak CMD wklejony do aplikacji."),
+      "Okno czatu — dymki jak dotąd. Obok siebie — po lewej czat, po prawej prawdziwy CMD z Claude Code w folderze zajęć (ta sama rozmowa): piszesz w nim jak w zwykłym CMD, a wynik widać też w czacie; wiadomość z czatu trafia do tego samego Claude. Po /exit zostaje zwykły CMD. Sam CMD — tylko to czarne okno."),
     h("div", { class: "wide" }, toggle("chat_cmd", st.chat_cmd !== false, "Przycisk „Przejdź do CMD” w rozmowie",
       "Przenosi bieżącą rozmowę do okna konsoli (claude w folderze zajęć) — ta sama rozmowa, Claude pamięta wszystko. Wrócić do okna rozmowy możesz zawsze.")),
     field("Skill do robienia lekcji", h("input", { name: "lesson_command", value: st.lesson_command || "/teach", placeholder: "/teach" }), "wide",

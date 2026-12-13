@@ -18,6 +18,9 @@ kończy każdą turę, `system/init` przychodzi na początku każdej), `--resume
 narzędzie MCP blokujące do odpowiedzi ucznia (MCP_TOOL_TIMEOUT), Claude sam ładuje narzędzie przez ToolSearch.
 
 Rozmowy (bez procesu) leżą w `.studyflow/czaty/<id>.json`.
+
+Wygląd „obok siebie” / „sama konsola” (terminal.py): zamiast `claude -p` działa Claude Code w prawdziwym CMD
+w panelu. Wtedy dymki powstają z zapisu rozmowy Claude Code (handle_transcript), a send() wkleja wiadomość do CMD.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import json
 import logging
 import os
 import queue
+import re
 import secrets
 import subprocess
 import sys
@@ -96,6 +100,9 @@ class Chat:
         self._streamed: dict[str, str] = {}  # id wiadomości API → tekst z delt (żeby nie dublować)
         self._blocks: dict[str, dict] = {}   # "msgid:index" → część odpowiedzi
         self._msg_id = ""
+        self.term = None                   # terminal.Term, gdy rozmowa jest w CMD w panelu (Wygląd rozmowy)
+        self._seen: set[str] = set()       # uuid linii zapisu Claude Code już pokazanych w dymkach
+        self._term_sent: dict[str, str] = {}  # tekst wklejony do CMD (z notatkami) → to, co uczeń napisał w czacie
         self.lock = threading.RLock()
 
     # ---------- zapis
@@ -184,10 +191,9 @@ class Chat:
         return ["--resume", self.session] if self.started or session_saved(self.session) \
             else ["--session-id", self.session]
 
-    def _ensure_proc(self) -> dict | None:
-        """Uruchamia proces Claude, jeśli nie działa. Zwraca {cwd, cmd} do podglądu w konsoli, gdy wystartował."""
+    def _ensure_proc(self):
         if self.proc and self.proc.poll() is None:
-            return None
+            return
         exe = claude_exe()
         if not exe:
             raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`). Ustawienia → Claude pokażą, jak go zainstalować.")
@@ -197,15 +203,13 @@ class Chat:
         env = clean_env()
         env["MCP_TOOL_TIMEOUT"] = str(2 * 3600 * 1000)  # pytanie do ucznia może czekać
         self.stderr = []
-        cmd = self._cmd(exe)
         self.proc = subprocess.Popen(
-            cmd, cwd=str(folder), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            self._cmd(exe), cwd=str(folder), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=NO_WINDOW)
         proc = self.proc
         threading.Thread(target=self._read_out, args=(proc,), name=f"chat-{self.id}", daemon=True).start()
         threading.Thread(target=self._read_err, args=(proc,), name=f"chat-err-{self.id}", daemon=True).start()
         log.info("Rozmowa %s: start Claude (%s)", self.id, "wznowienie" if self.started else "nowa")
-        return {"cwd": str(folder), "cmd": show_cmd(cmd)}
 
     def _read_err(self, proc: subprocess.Popen):
         assert proc.stderr
@@ -279,14 +283,7 @@ class Chat:
                         self._part({"type": "text", "text": c["text"]})
                         self._streamed[mid] = self._streamed.get(mid, "") + c["text"]
                 elif c.get("type") == "tool_use":
-                    name = c.get("name", "")
-                    if name in ("mcp__studyflow__zapytaj", "ToolSearch"):
-                        continue  # pytanie pokazuje karta (ask), ToolSearch to szczegół techniczny
-                    inp = c.get("input") or {}
-                    target = inp.get("file_path") or inp.get("path") or inp.get("pattern") or inp.get("query") \
-                        or inp.get("url") or ""
-                    self._part({"type": "tool", "id": c.get("id"), "name": name, "target": str(target)[:300],
-                                "status": "running"})
+                    self._tool_part(c)
             if self.cur:
                 self.emit_msg(self.cur)
         elif t == "user":
@@ -299,8 +296,6 @@ class Chat:
                 self.emit_msg(self.cur)
         elif t == "result":
             self.cost += float(ev.get("total_cost_usd") or 0)
-            stats = {"cost": round(float(ev.get("total_cost_usd") or 0), 4), "ms": int(ev.get("duration_ms") or 0),
-                     "turns": int(ev.get("num_turns") or 0)}
             err = ev.get("result") if ev.get("is_error") else None
             denied = ev.get("permission_denials") or []
             note = None
@@ -310,12 +305,130 @@ class Chat:
             if not err and self.notes_pending:  # Claude naprawdę dostał notatki
                 self.notes_sent = self.notes_pending
             self.notes_pending = ""
-            self._finish_cur(error=err, note=note, stats=stats)
+            self._finish_cur(error=err, note=note)
             self.updated = time.time()
             self.set_state("idle")
             self.save()
 
-    def _finish_cur(self, error: str | None = None, note: str | None = None, stats: dict | None = None):
+    def _tool_part(self, c: dict):
+        name = c.get("name", "")
+        if name in ("mcp__studyflow__zapytaj", "ToolSearch"):
+            return  # pytanie pokazuje karta (ask), ToolSearch to szczegół techniczny
+        inp = c.get("input") or {}
+        target = inp.get("file_path") or inp.get("path") or inp.get("pattern") or inp.get("query") \
+            or inp.get("url") or inp.get("command") or ""
+        self._part({"type": "tool", "id": c.get("id"), "name": name, "target": str(target)[:300], "status": "running"})
+
+    # ---------- Claude w CMD (terminal.py): zapis rozmowy Claude Code → dymki
+    def handle_transcript(self, d: dict):
+        """Linia ~/.claude/projects/…/<sesja>.jsonl. Pomija wątki pomocnicze (subagenty) i wpisy techniczne."""
+        if d.get("isSidechain") or d.get("isMeta") or d.get("type") not in ("user", "assistant"):
+            return
+        with self.lock:
+            uid = d.get("uuid") or ""
+            if uid:
+                if uid in self._seen:
+                    return
+                self._seen.add(uid)
+            msg = d.get("message") or {}
+            if d["type"] == "user":
+                self._transcript_user(msg.get("content"))
+            else:
+                self._transcript_assistant(msg)
+
+    def _transcript_user(self, content):
+        texts = []
+        if isinstance(content, str):
+            texts.append(content)
+        for c in content if isinstance(content, list) else []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "tool_result" and self.cur:
+                for part in self.cur["parts"]:
+                    if part.get("type") == "tool" and part.get("id") == c.get("tool_use_id"):
+                        part["status"] = "error" if c.get("is_error") else "done"
+                self.emit_msg(self.cur)
+            elif c.get("type") == "text":
+                texts.append(c.get("text", ""))
+        text = _cli_text("\n".join(texts)).strip()
+        if not text:
+            return
+        if text.startswith("[Request interrupted"):  # Esc w CMD albo „Zatrzymaj”
+            self._finish_cur(note="zatrzymano")
+            self.set_state("idle")
+            self.save()
+            return
+        self._finish_cur()  # poprzednia odpowiedź bez końca tury (np. przerwana)
+        m = {"id": new_id(), "role": "user", "text": self._own_text(text)[:20000], "ts": time.time()}
+        self.messages.append(m)
+        if not self.title:
+            self.title = m["text"].splitlines()[0][:70]
+        self.started = True
+        self.updated = time.time()
+        self.last_active = time.monotonic()
+        self.emit_msg(m)
+        self.set_state("thinking")
+        self.save()
+
+    def _own_text(self, text: str) -> str:
+        """Wiadomość z czatu wklejona do CMD razem z notatkami: w dymku sam tekst ucznia. Porównanie bez białych
+        znaków — Claude Code zapisuje wklejkę po swojemu (końce linii, spacje)."""
+        flat = " ".join(text.split())
+        for sent, own in list(self._term_sent.items()):
+            if flat == " ".join(sent.split()) or flat.endswith(" ".join(own.split())) and flat.startswith(" ".join(sent.split()[:3])):
+                del self._term_sent[sent]
+                return own
+        return text
+
+    def _transcript_assistant(self, msg: dict):
+        shown = False
+        for c in msg.get("content") or []:
+            if c.get("type") == "text" and c.get("text", "").strip():
+                self._part({"type": "text", "text": c["text"]})
+                shown = True
+            elif c.get("type") == "tool_use":
+                self._tool_part(c)
+                shown = True
+        if not shown:
+            return  # samo „myślenie” — jego stop_reason nie kończy jeszcze tury
+        self.emit_msg(self.cur)
+        if msg.get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens", "refusal"):
+            self._finish_cur()
+            self.updated = time.time()
+            self.set_state("idle")
+            self.save()
+        elif self.state == "idle":
+            self.set_state("thinking")
+
+    def term_claude_closed(self):
+        """Claude w CMD się zamknął (albo panel go zamknął): niedokończona odpowiedź zostaje przerwana."""
+        with self.lock:
+            for a in self.asks.values():
+                if a["answer"] is None:
+                    a["cancelled"] = True
+                    a["part"]["answer"] = ""
+                    a["part"]["cancelled"] = True
+                    a["event"].set()
+            if self.state != "idle":
+                self._finish_cur(note="przerwano")
+                self.set_state("idle")
+                self.save()
+
+    def interrupt(self):
+        """„Zatrzymaj”: w CMD to Esc (Claude przerywa, rozmowa trwa), w zwykłym czacie zamknięcie procesu."""
+        if self.term is not None and self.term.phase == "claude":
+            with self.lock:
+                for a in self.asks.values():
+                    if a["answer"] is None:
+                        a["cancelled"] = True
+                        a["part"]["answer"] = ""
+                        a["part"]["cancelled"] = True
+                        a["event"].set()
+            self.term.interrupt()
+        else:
+            self.stop()
+
+    def _finish_cur(self, error: str | None = None, note: str | None = None):
         if self.cur is None:
             if not error:
                 return
@@ -328,8 +441,6 @@ class Chat:
             self.cur["error"] = str(error)[:600]
         if note:
             self.cur["note"] = note
-        if stats:
-            self.cur["stats"] = stats  # konsola: czas i koszt tury
         self.emit_msg(self.cur)
         self.cur = None
         self._streamed.clear()
@@ -345,15 +456,19 @@ class Chat:
             if pending:  # wiadomość w trakcie pytania = odpowiedź na nie
                 self.answer(pending[-1]["id"], text)
                 return
+            if self.term is not None:  # Claude w CMD w panelu: wiadomość wklejona tam (Claude sam ją zakolejkuje)
+                sent = self._with_notes(text)
+                if sent != text:
+                    self._term_sent[sent.strip()] = text
+                if self.notes_pending:
+                    self.notes_sent, self.notes_pending = self.notes_pending, ""
+                self.term.send_message(sent)
+                self.save()
+                return
             if self.state != "idle":
                 raise RuntimeError("Claude jeszcze odpowiada — poczekaj albo kliknij „Zatrzymaj”.")
-            start = self._ensure_proc()
-            sent = self._with_notes(text)
+            self._ensure_proc()
             m = {"id": new_id(), "role": "user", "text": text, "ts": time.time()}
-            if sent != text:
-                m["sent"] = sent    # konsola pokazuje dokładnie to, co dostał Claude (z notatkami)
-            if start:
-                m["start"] = start  # konsola: polecenie, którym wystartował proces Claude
             self.messages.append(m)
             if not self.title:
                 self.title = text.splitlines()[0][:70]
@@ -363,7 +478,7 @@ class Chat:
             self.emit_msg(m)
             self.set_state("thinking")
             line = json.dumps({"type": "user", "message": {"role": "user", "content": [
-                {"type": "text", "text": sent}]}}, ensure_ascii=False)
+                {"type": "text", "text": self._with_notes(text)}]}}, ensure_ascii=False)
             try:
                 assert self.proc and self.proc.stdin
                 self.proc.stdin.write(line + "\n")
@@ -515,15 +630,16 @@ class Chat:
             _kill(proc)
 
 
-def show_cmd(cmd: list[str]) -> str:
-    """Polecenie startu Claude do podglądu w konsoli: `claude` zamiast pełnej ścieżki, długie argumenty (prompt
-    systemowy) skrócone — cały prompt pokazują Ustawienia → Claude."""
-    out = ["claude"]
-    for a in cmd[1:]:
-        if len(a) > 90:
-            a = f"{a[:70]}… (+{len(a) - 70} znaków)"
-        out.append(f'"{a}"' if not a or any(ch in a for ch in ' "') else a)
-    return " ".join(out)
+def _cli_text(text: str) -> str:
+    """Wpis ucznia z Claude Code: `/skill argumenty` zamiast znaczników polecenia; wyniki poleceń lokalnych
+    (/help, ! w CMD) pomijamy — widać je w CMD."""
+    if re.search(r"<(local-command-(stdout|stderr|caveat)|bash-(input|stdout|stderr))>", text):
+        return ""
+    m = re.search(r"<command-name>(.*?)</command-name>", text, re.S)
+    if m:
+        args = re.search(r"<command-args>(.*?)</command-args>", text, re.S)
+        return f"{m.group(1).strip()} {args.group(1).strip() if args else ''}".strip()
+    return text
 
 
 def _kill(proc: subprocess.Popen):

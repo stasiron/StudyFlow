@@ -40,6 +40,7 @@ Instalator pobiera je z PyPI (`uv sync` z pliku `uv.lock`, z kontrolą sum). Lis
 | python-multipart | 0.0.34 | Apache-2.0 | https://github.com/Kludex/python-multipart |
 | pythonnet | 3.2.1 | MIT | https://pythonnet.github.io/ |
 | pywebview | 6.2.1 | BSD | https://pywebview.flowrl.com/ |
+| pywinpty | 3.1.2 | MIT | https://github.com/andfoy/pywinpty |
 | segno | 1.6.6 | BSD | https://github.com/heuer/segno/ |
 | starlette | 1.10.0 | BSD-3-Clause | https://github.com/Kludex/starlette |
 | typing_extensions | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
@@ -48,6 +49,7 @@ Instalator pobiera je z PyPI (`uv sync` z pliku `uv.lock`, z kontrolą sum). Lis
 | uvicorn | 0.54.0 | BSD-3-Clause | https://uvicorn.dev/ |
 
 Dodatkowo:
+- **xterm.js** 6.0.0 i **@xterm/addon-fit** 0.11.0 (MIT) — okno CMD w rozmowie z Claude, pliki w `studyflow/static/xterm/` (licencja: `studyflow/static/xterm/LICENSE`), <https://github.com/xtermjs/xterm.js>.
 - **Python** (PSF License) — pobierany przez uv z projektu python-build-standalone (Astral), <https://github.com/astral-sh/python-build-standalone>.
 - **FFmpeg** — program dołączony do paczki imageio-ffmpeg (konwersja nagrań). FFmpeg jest na licencji LGPL/GPL:
   <https://ffmpeg.org/legal.html>. StudyFlow uruchamia go jako osobny program i go nie zmienia.

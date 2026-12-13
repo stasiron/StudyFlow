@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, lan, materials, notes, publish, schedule,
-               site, study_time, tailnet, updates, winapp, workspace)
+               site, study_time, tailnet, terminal, updates, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
                     TERMINOLOGY, default_forms, get_store, new_id, next_semester_code, normalize_semester_code,
@@ -93,6 +93,7 @@ async def lifespan(_app: FastAPI):
     jobs.on_change(lambda: schedule_rebuild(2.0))
     yield
     importer.watcher.stop()
+    terminal.stop_all()
     chat.stop_all()
     for share in tailnet.SHARES.values():
         share.stop()
@@ -1136,7 +1137,7 @@ def chat_answer(cid: str, request: Request, item: dict = Body(...)):
 
 @app.post("/api/chat/{cid}/stop")
 def chat_stop(cid: str, request: Request):
-    _chat(cid, request).stop()
+    _chat(cid, request).interrupt()
     return {"ok": True}
 
 
@@ -1160,6 +1161,7 @@ def chat_pin(cid: str, request: Request, item: dict = Body(...)):
 @app.post("/api/chat/{cid}/cmd")
 def chat_cmd(cid: str, request: Request):
     """Ta rozmowa w oknie CMD (ta sama sesja Claude Code)."""
+    terminal.stop(cid)  # jedna sesja — jeden Claude naraz
     try:
         return _chat(cid, request).to_cmd()
     except RuntimeError as e:
@@ -1188,6 +1190,7 @@ def class_notes_save(sid: str, kind: str, item: dict = Body(...)):
 
 @app.post("/api/chat/{cid}/delete")
 def chat_delete(cid: str):
+    terminal.stop(cid)
     if not chat.delete(cid):
         raise HTTPException(404, "Nie ma takiej rozmowy")
     return {"ok": True}
@@ -1230,6 +1233,82 @@ def chat_events(cid: str, request: Request):
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
         finally:
             chat.unsubscribe(c, q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ------------------------------------------------------------------ CMD w oknie rozmowy (terminal.py)
+def _term(cid: str, request: Request) -> terminal.Term:
+    t = terminal.get(_chat(cid, request), create=False)
+    if not t:
+        raise HTTPException(409, "CMD tej rozmowy nie jest uruchomiony")
+    return t
+
+
+@app.post("/api/chat/{cid}/term/start")
+def term_start(cid: str, request: Request, item: dict = Body(default={})):
+    """Claude Code w prawdziwym CMD w panelu rozmowy (jeśli już działa — tylko nowy rozmiar)."""
+    t = terminal.get(_chat(cid, request))
+    try:
+        t.start(item.get("rows"), item.get("cols"))
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True, "phase": t.phase}
+
+
+@app.post("/api/chat/{cid}/term/input")
+def term_input(cid: str, request: Request, item: dict = Body(...)):
+    try:
+        _term(cid, request).write(str(item.get("data") or ""))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/term/resize")
+def term_resize(cid: str, request: Request, item: dict = Body(...)):
+    _term(cid, request).resize(int(item.get("rows") or 30), int(item.get("cols") or 100))
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/term/restart")
+def term_restart(cid: str, request: Request):
+    """„Uruchom Claude”: Claude z tą rozmową od nowa w panelu (np. po /exit)."""
+    try:
+        _term(cid, request).restart_claude()
+    except RuntimeError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/chat/{cid}/term/close")
+def term_close(cid: str):
+    """Rozmowa otwarta w zwykłym widoku czatu: CMD tej rozmowy się zamyka (czat wraca do `claude -p`)."""
+    terminal.stop(cid)
+    return {"ok": True}
+
+
+@app.get("/api/chat/{cid}/term/events")
+def term_events(cid: str, request: Request):
+    """Wyjście CMD (SSE): najpierw zapamiętany ekran, potem nowe dane na bieżąco."""
+    t = _term(cid, request)
+    q = terminal.subscribe(t)
+
+    def gen():
+        try:
+            with t.lock:
+                first = {"type": "replay", "data": t.buf, "phase": t.phase}
+            yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
+            while True:
+                try:
+                    ev = q.get(timeout=15)
+                except Exception:  # noqa: BLE001 — queue.Empty: podtrzymanie połączenia
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        finally:
+            terminal.unsubscribe(t, q)
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

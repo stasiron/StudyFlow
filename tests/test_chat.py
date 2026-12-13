@@ -308,31 +308,112 @@ def test_lesson_is_only_the_skill(proj):
     assert claude_tools.base_prompt_args("lesson_base_prompt", "fiz") == ["--append-system-prompt", "Krótko."]
 
 
-def test_console_data_start_sent_and_stats(c, monkeypatch, tmp_path):
-    """Konsola pokazuje polecenie startu, dokładnie wysłany tekst (z notatkami) i czas tury."""
-    script = tmp_path / "fake_claude.py"
-    script.write_text(FAKE_CLAUDE, encoding="utf-8")
-    monkeypatch.setattr(chat, "server_port", 8765)
-    monkeypatch.setattr(chat, "claude_exe", lambda: "claude")
-    monkeypatch.setattr(chat.Chat, "_cmd", lambda self, exe: [sys.executable, str(script)])
+# ---------------------------------------------------------------- Claude w CMD w panelu (terminal.py)
+def _tr(kind, content, uid, stop=None, **extra):
+    msg = {"role": kind, "content": content}
+    if kind == "assistant":
+        msg.update(id="msg_" + uid, stop_reason=stop)
+    return {"type": kind, "uuid": uid, "message": msg, **extra}
+
+
+def test_transcript_builds_turn(c):
+    lines = [
+        _tr("user", "Co było na wykładzie?", "u1"),
+        _tr("assistant", [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "C:/x/w3.md"}}], "a1", "tool_use"),
+        _tr("user", [{"type": "tool_result", "tool_use_id": "t1", "content": "…"}], "u2"),
+        _tr("assistant", [{"type": "thinking", "thinking": "hm"}], "a2", "end_turn"),  # samo myślenie nie kończy tury
+        _tr("assistant", [{"type": "text", "text": "Prawo Ohma."}], "a3", "end_turn"),
+        _tr("assistant", [{"type": "text", "text": "pomocnik"}], "s1", "end_turn", isSidechain=True),
+        {"type": "attachment", "uuid": "x1"},
+    ]
+    states = []
+    for ev in lines:
+        c.handle_transcript(ev)
+        states.append(c.state)
+    c.handle_transcript(lines[-3])  # ta sama linia drugi raz — bez dubla
+    assert [m["role"] for m in c.messages] == ["user", "assistant"]
+    assert c.messages[0]["text"] == "Co było na wykładzie?" and c.title == "Co było na wykładzie?"
+    parts = c.messages[1]["parts"]
+    assert parts[0]["name"] == "Read" and parts[0]["status"] == "done"
+    assert parts[1] == {"type": "text", "text": "Prawo Ohma."} and len(parts) == 2
+    assert states[3] == "thinking" and c.state == "idle" and c.messages[1]["done"]
+    assert c.path().is_file()
+
+
+def test_transcript_commands_and_interrupt(c):
+    c.handle_transcript(_tr("user", "<command-message>teach</command-message>\n<command-name>/teach</command-name>\n"
+                                    "<command-args>szybko</command-args>", "u1"))
+    c.handle_transcript(_tr("user", "<local-command-stdout>pomoc</local-command-stdout>", "u2"))
+    c.handle_transcript(_tr("user", [{"type": "text", "text": "instrukcje skilla"}], "u3", isMeta=True))
+    assert [m.get("text") for m in c.messages] == ["/teach szybko"] and c.state == "thinking"
+    c.handle_transcript(_tr("assistant", [{"type": "text", "text": "Zaczynam…"}], "a1", "tool_use"))
+    c.handle_transcript(_tr("user", [{"type": "text", "text": "[Request interrupted by user]"}], "u4"))
+    assert c.state == "idle" and c.messages[-1]["note"] == "zatrzymano"
+
+
+def test_send_goes_to_term_with_notes(c, monkeypatch):
+    sent = []
+    c.term = type("T", (), {"send_message": lambda self, t: sent.append(t), "phase": "claude",
+                            "interrupt": lambda self: sent.append("ESC")})()
     monkeypatch.setattr(chat.notes, "for_claude", lambda s, k: "## Termin\nkolokwium 20 stycznia")
-
     c.send("Co będzie na kolokwium?")
-    first = c.messages[0]
-    assert first["start"]["cmd"].startswith("claude ") and first["start"]["cwd"]
-    assert first["sent"].startswith("## Termin") and first["sent"].endswith("Co będzie na kolokwium?")
-    deadline = time.monotonic() + 15
-    while c.state != "idle" and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert c.messages[-1]["stats"]["cost"] == pytest.approx(0.001)
-    assert "Echo: ## Termin" in c.messages[-1]["parts"][0]["text"]  # Claude dostał notatki
-
-    c.send("A dalej?")  # ten sam proces, notatki bez zmian → bez startu i bez dopisku
-    assert "start" not in c.messages[-1] and "sent" not in c.messages[-1]
-    c.stop()
+    assert sent[0].startswith("## Termin") and sent[0].endswith("Co będzie na kolokwium?")
+    assert c.messages == [] and c.notes_sent  # dymek dopiero z zapisu Claude Code; notatki wysłane raz
+    c.handle_transcript(_tr("user", sent[0], "u1"))
+    assert c.messages[0]["text"] == "Co będzie na kolokwium?"  # w dymku bez doklejonych notatek
+    c.send("A dalej?")
+    assert sent[1] == "A dalej?"
+    c.interrupt()
+    assert sent[-1] == "ESC" and c.proc is None
 
 
-def test_show_cmd_shortens_long_args():
-    shown = chat.show_cmd(["C:/x/claude.cmd", "-p", "--append-system-prompt", "x" * 500, "--name", "Fizyka - Wykład"])
-    assert shown.startswith("claude -p --append-system-prompt ")
-    assert "(+430 znaków)" in shown and '"Fizyka - Wykład"' in shown
+FAKE_TUI = r'''
+import json, os, sys, uuid
+sid = sys.argv[sys.argv.index("--session-id") + 1]
+d = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "proj")
+os.makedirs(d, exist_ok=True)
+log = os.path.join(d, sid + ".jsonl")
+print("Fake Claude gotowy", flush=True)
+for line in sys.stdin:
+    text = line.replace("\x1b[200~", "").replace("\x1b[201~", "").strip()
+    if not text:
+        continue
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": text}}) + "\n")
+        f.write(json.dumps({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {
+            "id": "m", "role": "assistant", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "Echo: " + text}]}}) + "\n")
+    print("Echo: " + text, flush=True)
+'''
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ConPTY tylko na Windows")
+def test_term_roundtrip_real_pty(c, monkeypatch, tmp_path):
+    """Pełna ścieżka: pseudokonsola z (udawanym) Claude, wiadomość z czatu wklejona do CMD, dymki z zapisu rozmowy."""
+    from studyflow import terminal
+    if not terminal.available():
+        pytest.skip("brak pywinpty")
+    script = tmp_path / "fake_tui.py"
+    script.write_text(FAKE_TUI, encoding="utf-8")
+    shim = tmp_path / "claude.cmd"
+    shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    monkeypatch.setattr(chat, "server_port", 8765)
+    monkeypatch.setattr(terminal, "claude_exe", lambda: str(shim))
+    monkeypatch.setattr(terminal, "READY_QUIET_S", 0.3)
+
+    t = terminal.get(c)
+    try:
+        t.start(24, 100)
+        assert t.phase == "claude" and c.term is t
+        c.send("Cześć, zażółć gęślą jaźń")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not (c.messages and c.messages[-1].get("done")):
+            time.sleep(0.1)
+        assert [m["role"] for m in c.messages] == ["user", "assistant"]
+        assert c.messages[0]["text"] == "Cześć, zażółć gęślą jaźń"
+        assert c.messages[1]["parts"][0]["text"] == "Echo: Cześć, zażółć gęślą jaźń" and c.state == "idle"
+        assert "Echo: Cześć" in t.buf  # to samo widać w CMD
+    finally:
+        terminal.stop(c.id)
+    assert c.term is None and not t.alive()

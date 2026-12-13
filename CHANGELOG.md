@@ -3,6 +3,24 @@
 Wszystkie istotne zmiany w StudyFlow. Najnowsze na górze. Opis każdego wydania na GitHubie powstaje z sekcji
 „Co nowego w X.Y.Z” w tym pliku (`.github/workflows/release.yml`).
 
+## Co nowego w 0.8.0
+
+- **Rozmowa z Claude w prawdziwym CMD:** w *Ustawienia → Claude → Wygląd rozmowy z Claude* wybierzesz:
+  - *Okno czatu (dymki)*: jak dotąd;
+  - *Czat i CMD obok siebie*: po prawej czarne okno CMD w folderze zajęć, w którym od razu działa Claude Code
+    z tą samą rozmową. Piszesz w nim natywnie, jak w zwykłym CMD. Dymki po lewej pokazują na bieżąco, co dzieje
+    się w CMD. Wiadomość napisana w czacie trafia do tego samego Claude w CMD;
+  - *Sam CMD z Claude*: samo okno konsoli.
+
+  Po `/exit` zostaje zwykły CMD w folderze zajęć, a przycisk **Uruchom Claude** wraca do tej samej rozmowy.
+  **Zatrzymaj** w czacie działa jak Esc w CMD.
+- Nowe składniki: `pywinpty` (konsola Windows w aplikacji) i `xterm.js` (wyświetlanie konsoli), oba na licencji MIT.
+- **Bezpieczeństwo:** strony nauki działają w osobnym obszarze przeglądarki, więc nie mają dostępu do panelu.
+  „Otwórz w programie” nie uruchamia plików wykonywalnych z materiałów (.exe, .bat itp.), a nazwy przedmiotów
+  z &, | czy < nie zamieniają się w polecenia w konsoli.
+- To wydanie zawiera też zmiany z 0.7.1, które nie miały osobnego wydania: szybką lekcję bez pytań, notatki
+  `KONTEKST.md`, **Przejdź do CMD** i usuwanie lekcji (szczegóły w sekcji 0.7.1 w `CHANGELOG.md`).
+
 ## Co nowego w 0.7.1
 
 - **„Zrób lekcję” to szybka lekcja:** Claude nigdy nie zatrzymuje się na pytaniach i zawsze zapisuje lekcję —
