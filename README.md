@@ -21,7 +21,8 @@ Release history: [CHANGELOG.md](CHANGELOG.md) (in Polish).
 - **Automatic import.** Drag recordings into the app or send them from a phone with LocalSend. The recording time is read from the file name, metadata or file date and matched to the timetable.
 - **Local transcription.** WhisperX runs on your computer: fast on an NVIDIA GPU, slower on the CPU. Nothing is sent to the internet for transcription.
 - **Lessons from Claude.** Lessons use the transcripts and materials you add (PDF, slides, photos of the board, notes). Text is extracted from .pptx, .docx and .xlsx automatically.
-- **Chat with Claude in the app.** Claude knows your recordings and materials. It can ask follow-up questions with clickable answers and saves important facts, such as a test date, to `NOTES.md`.
+- **Chat with Claude in the app.** Claude knows your recordings and materials. It can ask follow-up questions with clickable answers and saves important facts, such as a test date, to `KONTEKST.md`.
+- **Claude Code in a real console.** Optionally, the chat can sit next to an embedded Windows console (or be replaced by it) running Claude Code with the same conversation. You type in it natively, and the chat bubbles follow along.
 - **Study site.** Plain HTML files that also work when opened from disk. You can export them as a ZIP or push them to a GitHub repository connected to Vercel.
 - **Phone access.** A read-only study site over home Wi-Fi with a QR code key, or over Tailscale on your own devices only. Neither is exposed to the internet.
 - **Background work.** Closing the window keeps StudyFlow in the system tray, so transcriptions and lessons continue.
@@ -56,7 +57,7 @@ uv run python -m studyflow --no-browser
 | Matching recordings to the timetable | `schedule.py`, `timestamps.py` |
 | Import and job queue | `importer.py`, `jobs.py` |
 | WhisperX in a separate environment | `engine.py`, `engine_worker.py` |
-| Claude Code integration | `claude_tools.py` (`claude -p`, Remote Control) |
+| Claude Code integration | `claude_tools.py`, `chat.py` (`claude -p`, Remote Control), `terminal.py` (console in the panel) |
 | Windows integration (shortcuts, taskbar, Apps entry) | `winapp.py` |
 | Installer (Inno Setup 6.7+) | `installer/StudyFlow.iss`, `firstrun.py` |
 | Updates | `updates.py`, `instaluj.ps1` |

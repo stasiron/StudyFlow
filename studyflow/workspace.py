@@ -12,20 +12,8 @@ from .store import SUBJECTS_DIR, Store
 log = logging.getLogger("studyflow.workspace")
 
 CLASS_SUBDIRS = ("nagrania", "transkrypcje", MATERIALS_DIR, "lessons", "reference", "learning-records", "assets")
-SKILL_NAME = "studyflow-teach"
-SKILL_SRC = PACKAGE_DIR / "resources" / "skill" / SKILL_NAME
+SKILL_NAME = "studyflow-teach"  # skill, który starsze wersje instalowały w folderze nauki
 ASSETS_SRC = PACKAGE_DIR / "resources" / "site_assets"
-
-
-def skill_text() -> str:
-    """Instrukcje lekcji (bez nagłówka YAML) — wklejane do polecenia zadania „Claude: lekcje” w tle.
-
-    Skill NIE jest instalowany w folderze nauki: zwykła rozmowa z Claude ma tam działać jak w każdym
-    innym folderze, bez wiedzy o StudyFlow i z Twoimi własnymi skillami (np. /teach)."""
-    text = (SKILL_SRC / "SKILL.md").read_text(encoding="utf-8")
-    if text.startswith("---"):
-        text = text.split("---", 2)[2]
-    return text.strip()
 
 
 # Pliki, które starsze wersje StudyFlow zapisywały w folderze nauki — usuwamy je, ale tylko gdy

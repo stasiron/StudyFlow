@@ -97,14 +97,6 @@ def test_broken_office_file_does_not_break_listing(env):
     assert items[0]["name"] == "zepsuty.pptx" and items[0]["text_path"] is None
 
 
-def test_lesson_prompt_lists_materials(env):
-    from studyflow import claude_tools, materials, workspace
-    workspace.ensure_class(env, "fiz", "ogolny")
-    materials.save(materials.folder(env, "fiz", "ogolny"), "slajdy.pptx", io.BytesIO(PPTX))
-    prompt = claude_tools.lesson_prompt("fiz", "ogolny", [], "")
-    assert "slajdy.pptx" in prompt and ".tekst" in prompt
-
-
 def test_workspace_leaves_no_claude_context(env):
     """Folder nauki ma być zwykłym folderem dla Claude: bez CLAUDE.md i bez skilla StudyFlow.
     Pliki z dawnych wersji są sprzątane, ale ręcznie zmienione zostają."""
@@ -126,13 +118,14 @@ def test_workspace_leaves_no_claude_context(env):
     assert (env.root / "CLAUDE.md").read_text(encoding="utf-8") == "moje notatki"
 
 
-def test_lesson_job_prompt_has_settings_and_instructions(env):
-    from studyflow import claude_tools, workspace
-    workspace.ensure_class(env, "fiz", "ogolny")
-    prompt = claude_tools.lesson_prompt("fiz", "ogolny", [], "")
-    assert "Język" in prompt or "język" in prompt
-    assert "Słowniczek" in prompt and "/studyflow-teach" not in prompt
-    assert "materialy" in workspace.skill_text() and not workspace.skill_text().startswith("---")
+def test_skill_found(env, tmp_path, monkeypatch):
+    from studyflow import claude_tools
+    monkeypatch.setattr(claude_tools.Path, "home", lambda: tmp_path)
+    (tmp_path / ".claude" / "skills" / "teach").mkdir(parents=True)
+    (tmp_path / ".claude" / "skills" / "teach" / "SKILL.md").write_text("x", encoding="utf-8")
+    assert claude_tools.skill_found("/teach coś", env.root)
+    assert not claude_tools.skill_found("/nie-ma", env.root)
+    assert claude_tools.skill_found("/wtyczka:skill", env.root)
 
 
 def test_project_lock_is_exclusive(tmp_path, monkeypatch):

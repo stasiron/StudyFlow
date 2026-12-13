@@ -2,7 +2,10 @@
    Ładowany przed panel.js: korzysta z jego pomocników (h, api, icon, btn…) dopiero przy wywołaniu. */
 "use strict";
 
-const CHAT = { id: null, es: null, msgs: [], state: "idle", sid: null, kind: null, title: "", els: null };
+const CHAT = { id: null, es: null, msgs: [], state: "idle", sid: null, kind: null, title: "", els: null, mode: "chat" };
+// Ustawienia → Claude → „Wygląd rozmowy”. W „obok siebie” i „sama konsola” w panelu działa prawdziwy CMD z Claude Code
+// (terminal.py) — ta sama rozmowa: dymki powstają z jej zapisu, a wiadomość z czatu trafia do CMD.
+const CHAT_VIEWS = { chat: "Okno czatu (dymki)", split: "Czat i CMD obok siebie", console: "Sam CMD z Claude" };
 const TOOL_LABEL = {
   Read: ["Czyta", "doc"], Glob: ["Szuka plików", "folder"], Grep: ["Szuka w materiałach", "folder"],
   Write: ["Zapisuje", "edit"], Edit: ["Poprawia", "edit"], MultiEdit: ["Poprawia", "edit"],
@@ -80,7 +83,7 @@ function closeChatStream() {
   if (CHAT.es) { CHAT.es.close(); CHAT.es = null; }
 }
 window.addEventListener("hashchange", () => {
-  if (CHAT.id && !location.hash.startsWith(`#rozmowa/${CHAT.sid}/${CHAT.kind}/${CHAT.id}`)) { closeChatStream(); CHAT.id = null; }
+  if (CHAT.id && !location.hash.startsWith(`#rozmowa/${CHAT.sid}/${CHAT.kind}/${CHAT.id}`)) { closeChatStream(); closeTermView(); CHAT.id = null; }
 });
 
 function viewChat(r) {
@@ -88,7 +91,9 @@ function viewChat(r) {
   const s = subj(sid);
   if (!s || !kindsOf(sid).includes(kind)) return h("div", { class: "page" }, emptyBox("chat", "Nie ma takich zajęć.", btn("Wróć", () => go("#przedmioty"))));
   closeChatStream();
-  Object.assign(CHAT, { id: cid || null, sid, kind, msgs: [], state: "idle", title: "" });
+  closeTermView();
+  const mode = CHAT_VIEWS[(S.data.settings || {}).chat_view] ? S.data.settings.chat_view : "chat";
+  Object.assign(CHAT, { id: cid || null, sid, kind, msgs: [], state: "idle", title: "", notes: true, mode });
 
   const titleEl = h("span", { class: "chat-t" }, cid ? "…" : "Nowa rozmowa");
   const list = h("div", { class: "chat-inner" });
@@ -97,8 +102,16 @@ function viewChat(r) {
   const sendBtn = h("button", { type: "button", class: "chat-send", title: "Wyślij (Enter)", "aria-label": "Wyślij" }, icon("send"));
   const stopBtn = btn("Zatrzymaj", () => CHAT.id && api(`/api/chat/${CHAT.id}/stop`, "POST"), "ghost sm chat-stop", "x");
   const status = h("div", { class: "chat-status" });
-  const compose = h("div", { class: "chat-compose" }, h("div", { class: "chat-box" }, input, sendBtn), h("div", { class: "chat-foot" }, status, stopBtn));
-  CHAT.els = { list, scroll, input, sendBtn, stopBtn, status, titleEl };
+  const notesBox = h("input", { type: "checkbox", checked: true });
+  notesBox.addEventListener("change", () => { CHAT.notes = notesBox.checked; if (CHAT.id) api(`/api/chat/${CHAT.id}/notes`, "POST", { on: CHAT.notes }); });
+  const notesLbl = h("label", { class: "chat-notes", title: "Claude dostaje Twoje notatki (KONTEKST.md): termin zaliczenia, zakres, cele. Wysyłane tylko, gdy się zmieniły." },
+    notesBox, "Dołącz notatki");
+  const cmdBtn = (S.data.settings || {}).chat_cmd !== false
+    ? btn("Przejdź do CMD", () => chatToCmd(), "ghost sm", "terminal", { title: "Ta sama rozmowa w oknie konsoli — Claude pamięta wszystko" }) : null;
+  const compose = h("div", { class: "chat-compose" }, h("div", { class: "chat-box" }, input, sendBtn), h("div", { class: "chat-foot" }, status, h("div", { class: "row" }, notesLbl, stopBtn)));
+  const term = mode !== "chat" ? termPane(s, sid, kind) : null;
+  if (mode === "console") term.bar.append(notesLbl, stopBtn);  // bez okna czatu te przełączniki są na pasku CMD
+  CHAT.els = { list, scroll, input, sendBtn, stopBtn, status, titleEl, notesBox, cmdBtn, term };
 
   const autosize = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; };
   input.addEventListener("input", autosize);
@@ -123,19 +136,26 @@ function viewChat(r) {
     iconBtn("back", "Wróć do przedmiotu", () => go(`#przedmiot/${sid}/${kind}`)),
     h("div", { class: "badge", style: { background: s.color } }, s.name.charAt(0).toUpperCase()),
     h("div", { class: "grow chat-title" }, h("b", {}, `${s.name} · ${kindName(sid, kind)}`), titleEl),
+    btn("Zrób lekcję", chatLesson, "sm", "sparkles", { title: "Wysyła do Claude sam skill lekcji (Ustawienia → Claude), z tym, co wpisałeś w polu wiadomości" }),
+    btn("Notatki", () => notesDialog(sid, kind), "ghost sm", "pin", { title: "Twoje notatki dla Claude (KONTEKST.md)" }),
+    cmdBtn,
     btn("Rozmowy", () => chatListDialog(sid, kind), "ghost sm", "chat"),
     btn("Nowa", () => go(`#rozmowa/${sid}/${kind}`), "ghost sm", "plus", { title: "Nowa rozmowa" }),
     iconBtn("sliders", "Więcej", menu));
 
-  const page = h("div", { class: "page wide" }, h("div", { class: "chat" }, head, scroll, compose));
+  const main = h("div", { class: "chat-main" }, scroll, compose);
+  const page = h("div", { class: "page wide" }, h("div", { class: "chat" }, head,
+    h("div", { class: `chat-body ${mode}` }, mode !== "console" ? main : null, term ? term.root : null)));
   if (cid) {
     list.append(h("div", { class: "chat-loading" }, icon("loader", "spin"), "Wczytuję rozmowę…"));
     openStream(cid);
+    if (term) startTerm(cid); else api(`/api/chat/${cid}/term/close`, "POST").catch(() => {});
   } else {
     renderEmpty();
+    if (term) newTermChat(sid, kind);  // CMD potrzebuje rozmowy (sesji Claude) od razu
   }
   updateChatState();
-  setTimeout(() => input.focus(), 50);
+  if (mode !== "console") setTimeout(() => input.focus(), 50);
   return page;
 }
 
@@ -157,6 +177,7 @@ function openStream(cid) {
     let ev; try { ev = JSON.parse(e.data); } catch { return; }
     if (ev.type === "snapshot") {
       CHAT.msgs = ev.chat.messages || []; CHAT.state = ev.chat.state; CHAT.title = ev.chat.title;
+      CHAT.notes = ev.chat.notes !== false; CHAT.els.notesBox.checked = CHAT.notes;
       const { list } = CHAT.els; list.replaceChildren();
       if (!CHAT.msgs.length) renderEmpty(); else for (const m of CHAT.msgs) list.append(msgEl(m));
       updateChatState(); scrollChat(true);
@@ -212,6 +233,8 @@ function msgEl(m) {
   if (live && !(m.parts || []).some((p) => p.type === "ask" && p.answer == null)) body.append(h("div", { class: "typing" + (hasText ? " small" : "") }, h("i"), h("i"), h("i")));
   if (m.error) body.append(h("div", { class: "note warn small" }, icon("alert"), h("div", {}, m.error)));
   if (m.note) body.append(h("div", { class: "msg-note" }, m.note));
+  if (m.done && hasText) body.append(m.pinned ? h("div", { class: "msg-note" }, "📌 zapisano w notatkach")
+    : h("button", { type: "button", class: "msg-pin", title: "Zapisz tę wypowiedź w notatkach (KONTEKST.md)", onclick: () => pinChat({ msg: m.id }) }, icon("pin"), "do notatek"));
   return h("div", { class: "msg claude", "data-mid": m.id }, h("div", { class: "avatar" }, icon("sparkles")), body);
 }
 
@@ -219,6 +242,8 @@ function askEl(p) {
   const card = h("div", { class: "ask" + (p.answer != null ? " answered" : "") }, h("div", { class: "ask-q" }, icon("chat"), h("span", {}, p.question)));
   if (p.answer != null) {
     card.append(h("div", { class: "ask-a" }, p.cancelled ? h("span", { class: "muted" }, "Bez odpowiedzi") : [icon("check"), p.answer]));
+    if (p.answer && !p.cancelled) card.append(p.pinned ? h("div", { class: "msg-note" }, "📌 zapisano w notatkach")
+      : h("button", { type: "button", class: "msg-pin", title: "Zapisz pytanie i odpowiedź w notatkach (KONTEKST.md)", onclick: () => pinChat({ ask: p.ask_id }) }, icon("pin"), "do notatek"));
     return card;
   }
   const answer = (text) => { if (!text.trim()) return; card.classList.add("sending"); api(`/api/chat/${CHAT.id}/answer`, "POST", { ask: p.ask_id, answer: text }).catch(() => card.classList.remove("sending")); };
@@ -244,6 +269,7 @@ function updateChatState() {
   e.titleEl.textContent = CHAT.title || (CHAT.id ? "Nowa rozmowa" : "Nowa rozmowa");
   e.sendBtn.disabled = busy;
   e.stopBtn.hidden = !(busy || asking);
+  if (e.cmdBtn) e.cmdBtn.hidden = !CHAT.id;
   e.status.textContent = busy ? "Claude pisze…" : asking ? "Claude czeka na Twoją odpowiedź — kliknij albo napisz poniżej" : "Enter — wyślij · Shift+Enter — nowa linia";
   e.input.placeholder = asking ? "Twoja odpowiedź…" : `Napisz do Claude o zajęciach „${kindName(CHAT.sid, CHAT.kind)}”…`;
 }
@@ -254,13 +280,139 @@ async function sendChat() {
   e.input.value = ""; e.input.style.height = "auto";
   try {
     if (!CHAT.id) {
-      const c = await api("/api/chat", "POST", { subject: CHAT.sid, kind: CHAT.kind });
+      const c = await api("/api/chat", "POST", { subject: CHAT.sid, kind: CHAT.kind, notes: CHAT.notes });
       await api(`/api/chat/${c.id}/send`, "POST", { text });
       go(`#rozmowa/${CHAT.sid}/${CHAT.kind}/${c.id}`);
       return;
     }
     await api(`/api/chat/${CHAT.id}/send`, "POST", { text });
   } catch (err) { e.input.value = text; }
+}
+
+// ---------------------------------------------------------------- CMD w panelu (xterm.js ↔ terminal.py)
+let XTERM = null;
+function loadXterm() {
+  const load = (tag, attrs) => new Promise((ok, err) => { const el = document.createElement(tag); Object.assign(el, attrs); el.onload = ok; el.onerror = err; document.head.append(el); });
+  XTERM = XTERM || Promise.all([load("link", { rel: "stylesheet", href: "/static/xterm/xterm.css" }), load("script", { src: "/static/xterm/xterm.js" })])
+    .then(() => load("script", { src: "/static/xterm/addon-fit.js" }));
+  return XTERM;
+}
+
+function termPane(s, sid, kind) {
+  const screen = h("div", { class: "term-screen" });
+  const phase = h("span", { class: "term-phase" }, "uruchamiam…");
+  const restart = btn("Uruchom Claude", () => CHAT.id && api(`/api/chat/${CHAT.id}/term/restart`, "POST"), "ghost sm", "refresh",
+    { title: "Claude z tą rozmową od nowa w tym CMD (np. po /exit)" });
+  const bar = h("div", { class: "con-bar" }, icon("terminal"), h("span", { class: "grow con-title" }, `Claude Code — ${s.name} · ${kindName(sid, kind)}`), phase, restart);
+  return { root: h("div", { class: "con" }, bar, screen), bar, screen, phase, restart, cid: null, term: null, es: null, ro: null };
+}
+
+async function newTermChat(sid, kind) {
+  try {
+    const c = await api("/api/chat", "POST", { subject: sid, kind, notes: CHAT.notes });
+    if (CHAT.sid !== sid || CHAT.kind !== kind || CHAT.id) return;
+    CHAT.id = c.id;
+    history.replaceState(null, "", `#rozmowa/${sid}/${kind}/${c.id}`);
+    rendered.key = location.hash.slice(1);  // panel.js: to ten sam widok, bez przerysowania
+    openStream(c.id);
+    startTerm(c.id);
+  } catch { /* api pokazało błąd */ }
+}
+
+function setTermPhase(T, ph) {
+  T.phase.textContent = ph === "claude" ? "Claude Code" : ph === "cmd" ? "CMD (Claude zamknięty)" : "zamknięty";
+  T.phase.className = "term-phase " + (ph || "off");
+  T.restart.hidden = ph === "claude";
+}
+
+async function startTerm(cid) {
+  const T = CHAT.els && CHAT.els.term;
+  if (!T || T.cid) return;
+  T.cid = cid;
+  try { await loadXterm(); } catch { T.phase.textContent = "nie udało się wczytać CMD"; return; }
+  if (CHAT.els.term !== T) return;  // użytkownik zdążył przejść gdzie indziej
+  const term = new Terminal({ cursorBlink: true, fontFamily: '"Cascadia Mono", Consolas, "Courier New", monospace', fontSize: 13,
+    scrollback: 5000, theme: { background: "#0c0c0c", foreground: "#cccccc", cursor: "#ffffff", selectionBackground: "#264f78" } });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(T.screen);
+  T.term = term;
+  try { fit.fit(); } catch { /* panel jeszcze bez rozmiaru */ }
+
+  // klawisze → CMD (po kolei, bez gubienia przy szybkim pisaniu)
+  let pending = "", sending = false;
+  const flush = async () => {
+    if (sending) return; sending = true;
+    while (pending) {
+      const data = pending; pending = "";
+      try { await fetch(`/api/chat/${cid}/term/input`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ data }) }); } catch { /* następne spróbuje */ }
+    }
+    sending = false;
+  };
+  term.onData((d) => { pending += d; flush(); });
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== "keydown" || !e.ctrlKey) return true;
+    const k = e.key.toLowerCase();
+    if (k === "c" && term.hasSelection()) { navigator.clipboard.writeText(term.getSelection()); term.clearSelection(); return false; }  // jak w Windows Terminal
+    if (k === "v") return false;  // wklejanie robi przeglądarka (zdarzenie paste → xterm)
+    return true;
+  });
+  let rt = 0;
+  term.onResize(({ rows, cols }) => { clearTimeout(rt); rt = setTimeout(() => fetch(`/api/chat/${cid}/term/resize`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rows, cols }) }).catch(() => {}), 120); });
+  T.ro = new ResizeObserver(() => { try { fit.fit(); } catch { /* ukryty */ } });
+  T.ro.observe(T.screen);
+
+  try { await api(`/api/chat/${cid}/term/start`, "POST", { rows: term.rows, cols: term.cols }); } catch { setTermPhase(T, ""); return; }
+  if (CHAT.els.term !== T) return;
+  const es = new EventSource(`/api/chat/${cid}/term/events`);
+  T.es = es;
+  es.onmessage = (e) => {
+    let ev; try { ev = JSON.parse(e.data); } catch { return; }
+    if (ev.type === "replay") { term.reset(); term.write(ev.data); setTermPhase(T, ev.phase); }
+    else if (ev.type === "out") term.write(ev.data);
+    else if (ev.type === "phase") setTermPhase(T, ev.phase);
+  };
+  if (CHAT.mode === "console") term.focus();
+}
+
+function closeTermView() {
+  const T = CHAT.els && CHAT.els.term;
+  if (!T) return;
+  if (T.es) T.es.close();
+  if (T.ro) T.ro.disconnect();
+  if (T.term) T.term.dispose();
+  CHAT.els.term = null;  // CMD działa dalej na serwerze — po powrocie ekran się odtworzy
+}
+
+// „Zrób lekcję” w rozmowie: sam skill lekcji (domyślnie /teach) + ewentualny tekst z pola wiadomości
+function chatLesson() {
+  if (CHAT.state === "thinking") return;
+  let cmd = ((S.data.settings || {}).lesson_command || "/teach").trim();
+  if (!cmd.startsWith("/")) cmd = "/" + cmd;
+  const e = CHAT.els;
+  e.input.value = `${cmd} ${e.input.value.trim()}`.trim();
+  sendChat();
+}
+
+async function pinChat(body) {
+  try { await api(`/api/chat/${CHAT.id}/pin`, "POST", body); toast("Zapisano w notatkach"); } catch (e) { /* api pokazuje błąd */ }
+}
+
+async function chatToCmd() {
+  if (!CHAT.id) return;
+  if (CHAT.state !== "idle" && !(await ask("Przenieść do CMD?", "Claude jeszcze pracuje — przerwę to i otworzę tę rozmowę w oknie konsoli.", "Przenieś"))) return;
+  try { await api(`/api/chat/${CHAT.id}/cmd`, "POST"); toast("Otwarto w oknie CMD"); } catch (e) { /* api pokazuje błąd */ }
+}
+
+// Notatki dla Claude (KONTEKST.md w folderze zajęć) — podgląd i edycja
+async function notesDialog(sid, kind) {
+  const r = await api(`/api/class/${sid}/${kind}/notes`);
+  const ta = h("textarea", { rows: 16, style: "width:100%;font-family:var(--mono, monospace);font-size:13px",
+    placeholder: "Jeszcze pusto. Notatki dopisują się same, gdy odpowiesz Claude na pytanie o termin, zakres czy cele — albo klikniesz „do notatek” przy wiadomości." }, r.text || "");
+  modal(h("h2", {}, `Notatki dla Claude · ${subjName(sid)} · ${kindName(sid, kind)}`),
+    h("p", { class: "small muted" }, `Plik ${r.file} w folderze zajęć. Dostaje go każda szybka lekcja i rozmowa z zaznaczonym „Dołącz notatki”. Nowszy wpis o tym samym nagłówku (## …) zastępuje starszy.`),
+    ta,
+    acts(btn("Anuluj", closeModal, "ghost"), btn("Zapisz", async () => { await api(`/api/class/${sid}/${kind}/notes`, "POST", { text: ta.value }); closeModal(); toast("Zapisano"); }, "primary", "check")));
 }
 
 async function chatListDialog(sid, kind) {

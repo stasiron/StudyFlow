@@ -152,11 +152,34 @@ def test_create_rejects_unknown_class(proj):
         chat.create("fiz", "nie-ma")
 
 
-def test_system_prompt_is_one_safe_line(proj):
-    p = chat.system_prompt("fiz", "ogolny")
-    assert "\n" not in p and "Fizyka" in p and "zapytaj" in p
-    assert not any(ch in p for ch in '%^"!')
-    assert "{PRZEDMIOT}" not in p and "<!--" not in p
+def test_chat_gets_only_data_and_optional_base_prompt(proj, monkeypatch):
+    """Rozmowa dostaje tylko dane StudyFlow (gdzie zapisywać lekcje, wygląd, język) — każde do wyłączenia —
+    i prompt bazowy, jeśli go wpiszesz. Bez informacji o przedmiocie."""
+    from studyflow import claude_tools
+    monkeypatch.setattr(chat, "server_port", 8765)
+    c = chat.create("fiz", "ogolny")
+    p = c._cmd("claude")[c._cmd("claude").index("--append-system-prompt") + 1]
+    assert "lessons/NNNN-nazwa.html" in p and "_assets/lekcja.css" in p and "Język nauki: polski" in p
+    assert "Fizyka" not in p and "\n" not in p and not any(ch in p for ch in '%^"!')
+
+    proj.update(lambda d: d["settings"].update(claude_lang_info=False))
+    assert "Język nauki" not in claude_tools.context_text("fiz")
+    proj.update(lambda d: d["settings"].update(claude_site_info=False))
+    assert "--append-system-prompt" not in c._cmd("claude")  # wszystko wyłączone → zwykły Claude
+
+    proj.update(lambda d: d["settings"].update(chat_base_prompt='Mów "krótko"!\n100% po polsku'))
+    cmd = c._cmd("claude")
+    assert cmd[cmd.index("--append-system-prompt") + 1] == "Mów krótko 100 po polsku"  # jedna bezpieczna linia
+
+
+def test_lang_info_respects_subject_and_pl_only(proj):
+    from studyflow import claude_tools
+    from studyflow.store import PL_ONLY_RULE
+    assert PL_ONLY_RULE not in claude_tools.lang_info("fiz")
+    proj.update(lambda d: d["settings"].update(terminology="pl-only"))
+    assert PL_ONLY_RULE in claude_tools.lang_info("fiz")
+    proj.update(lambda d: d["subjects"][0].update(terminology="en"))  # przedmiot może mieć własne ustawienie
+    assert "angielskie terminy" in claude_tools.lang_info("fiz")
 
 
 def test_command_new_then_resume(c, monkeypatch):
@@ -262,7 +285,8 @@ def test_mcp_tools_call_waits_for_answer(fake_app, monkeypatch):
     r = chat_mcp.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
         "name": "zapytaj", "arguments": {"pytanie": "Kiedy kartkówka?", "odpowiedzi": ["Jutro", " ", "Za 3 dni"]}}})
     assert r["result"]["content"][0]["text"] == "Uczeń odpowiedział: Za 3 dni"
-    assert calls[0][2] == {"question": "Kiedy kartkówka?", "options": ["Jutro", "Za 3 dni"], "multi": False}
+    assert calls[0][2] == {"question": "Kiedy kartkówka?", "options": ["Jutro", "Za 3 dni"], "multi": False,
+                           "remember": False}
     assert [p for p, _, _ in calls] == ["/api/chat/c1/ask", "/api/chat/c1/ask/a1/wait", "/api/chat/c1/ask/a1/wait"]
 
 
@@ -272,18 +296,201 @@ def test_mcp_bad_token_and_no_url(fake_app):
     assert "brak połączenia" in chat_mcp.ask({"pytanie": "?"}, "", "")
 
 
-def test_polish_only_terminology_reaches_lesson_and_chat(proj):
-    """„Wyłącznie polskie”: zakaz angielskich słówek w poleceniu lekcji i w rozmowie; domyślnie go nie ma."""
+def test_lesson_is_only_the_skill(proj):
+    """„Zrób lekcję” wysyła sam skill (domyślnie /teach) + to, co wpisał użytkownik; prompt bazowy tylko z ustawień."""
     from studyflow import claude_tools
-    from studyflow.store import PL_ONLY_RULE, TERMINOLOGY
-    assert "pl-only" in TERMINOLOGY
-    assert PL_ONLY_RULE not in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
-    assert "wyłącznie po polsku" not in chat.system_prompt("fiz", "ogolny")
+    assert claude_tools.lesson_input() == "/teach"
+    assert claude_tools.lesson_input("więcej zadań", "quiz 3/5") == "/teach quiz 3/5 więcej zadań"
+    proj.update(lambda d: d["settings"].update(claude_site_info=False, claude_lang_info=False))
+    assert claude_tools.base_prompt_args("lesson_base_prompt", "fiz") == []
+    proj.update(lambda d: d["settings"].update(lesson_command="moj-skill", lesson_base_prompt="Krótko."))
+    assert claude_tools.lesson_input() == "/moj-skill"
+    assert claude_tools.base_prompt_args("lesson_base_prompt", "fiz") == ["--append-system-prompt", "Krótko."]
 
-    proj.update(lambda d: d["settings"].update(terminology="pl-only"))
-    assert PL_ONLY_RULE in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
-    p = chat.system_prompt("fiz", "ogolny")
-    assert "wyłącznie po polsku" in p and "\n" not in p and not any(ch in p for ch in '%^"!')
 
-    proj.update(lambda d: d["subjects"][0].update(terminology="en"))  # przedmiot może mieć własne ustawienie
-    assert PL_ONLY_RULE not in claude_tools.lesson_prompt("fiz", "ogolny", [], "")
+# ---------------------------------------------------------------- Claude w CMD w panelu (terminal.py)
+def _tr(kind, content, uid, stop=None, **extra):
+    msg = {"role": kind, "content": content}
+    if kind == "assistant":
+        msg.update(id="msg_" + uid, stop_reason=stop)
+    return {"type": kind, "uuid": uid, "message": msg, **extra}
+
+
+def test_transcript_builds_turn(c):
+    lines = [
+        _tr("user", "Co było na wykładzie?", "u1"),
+        _tr("assistant", [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "C:/x/w3.md"}}], "a1", "tool_use"),
+        _tr("user", [{"type": "tool_result", "tool_use_id": "t1", "content": "…"}], "u2"),
+        _tr("assistant", [{"type": "thinking", "thinking": "hm"}], "a2", "end_turn"),  # samo myślenie nie kończy tury
+        _tr("assistant", [{"type": "text", "text": "Prawo Ohma."}], "a3", "end_turn"),
+        _tr("assistant", [{"type": "text", "text": "pomocnik"}], "s1", "end_turn", isSidechain=True),
+        {"type": "attachment", "uuid": "x1"},
+    ]
+    states = []
+    for ev in lines:
+        c.handle_transcript(ev)
+        states.append(c.state)
+    c.handle_transcript(lines[-3])  # ta sama linia drugi raz — bez dubla
+    assert [m["role"] for m in c.messages] == ["user", "assistant"]
+    assert c.messages[0]["text"] == "Co było na wykładzie?" and c.title == "Co było na wykładzie?"
+    parts = c.messages[1]["parts"]
+    assert parts[0]["name"] == "Read" and parts[0]["status"] == "done"
+    assert parts[1] == {"type": "text", "text": "Prawo Ohma."} and len(parts) == 2
+    assert states[3] == "thinking" and c.state == "idle" and c.messages[1]["done"]
+    assert c.path().is_file()
+
+
+def test_transcript_commands_and_interrupt(c):
+    c.handle_transcript(_tr("user", "<command-message>teach</command-message>\n<command-name>/teach</command-name>\n"
+                                    "<command-args>szybko</command-args>", "u1"))
+    c.handle_transcript(_tr("user", "<local-command-stdout>pomoc</local-command-stdout>", "u2"))
+    c.handle_transcript(_tr("user", [{"type": "text", "text": "instrukcje skilla"}], "u3", isMeta=True))
+    assert [m.get("text") for m in c.messages] == ["/teach szybko"] and c.state == "thinking"
+    c.handle_transcript(_tr("assistant", [{"type": "text", "text": "Zaczynam…"}], "a1", "tool_use"))
+    c.handle_transcript(_tr("user", [{"type": "text", "text": "[Request interrupted by user]"}], "u4"))
+    assert c.state == "idle" and c.messages[-1]["note"] == "zatrzymano"
+
+
+def test_send_goes_to_term_with_notes(c, monkeypatch):
+    sent = []
+    c.term = type("T", (), {"send_message": lambda self, t, on_fail=None: sent.append(t), "phase": "claude",
+                            "interrupt": lambda self: sent.append("ESC")})()
+    monkeypatch.setattr(chat.notes, "for_claude", lambda s, k: "## Termin\nkolokwium 20 stycznia")
+    c.send("Co będzie na kolokwium?")
+    assert sent[0].startswith("## Termin") and sent[0].endswith("Co będzie na kolokwium?")
+    assert [m["text"] for m in c.messages] == ["Co będzie na kolokwium?"] and c.notes_sent  # dymek od razu
+    assert c.state == "thinking"
+    c.handle_transcript(_tr("user", sent[0], "u1"))
+    assert [m["text"] for m in c.messages] == ["Co będzie na kolokwium?"]  # Claude go przyjął: bez drugiego dymka
+    c.send("A dalej?")
+    assert sent[1] == "A dalej?"
+    c.interrupt()
+    assert sent[-1] == "ESC" and c.proc is None
+
+
+def test_term_send_failure_shows_error_and_resends_notes(c, monkeypatch):
+    fails = []
+    c.term = type("T", (), {"send_message": lambda self, t, on_fail=None: fails.append((t, on_fail)), "phase": "claude"})()
+    monkeypatch.setattr(chat.notes, "for_claude", lambda s, k: "## Termin\nkolokwium")
+    c.send("Pierwsza")
+    sent, on_fail = fails[0]
+    assert c.notes_sent
+    on_fail("Claude czeka w okienku.")
+    assert c.notes_sent == "" and c.state == "idle"  # notatki pójdą z następną wiadomością
+    assert c.messages[-1]["role"] == "assistant" and "nie dotarła" in c.messages[-1]["error"]
+    c.send("Druga")
+    assert fails[1][0].startswith("## Termin")
+
+    def boom(self, t, on_fail=None):
+        raise RuntimeError("Nie znaleziono Claude Code")
+    c.term = type("T", (), {"send_message": boom, "phase": ""})()
+    c.send("Trzecia")  # bez wyjątku: komunikat w rozmowie
+    assert "Nie znaleziono Claude Code" in c.messages[-1]["error"]
+    assert c.notes_sent  # notatki z „Druga” (nie odrzuconej) zostają wysłane
+
+
+def test_transcript_skips_compact_summary(c):
+    c.handle_transcript(_tr("user", "Cześć", "u1"))
+    c.handle_transcript({**_tr("user", "This session is being continued from a previous conversation…", "u2"),
+                         "isCompactSummary": True, "isVisibleInTranscriptOnly": True})
+    assert [m["text"] for m in c.messages if m["role"] == "user"] == ["Cześć"]
+
+
+def test_send_does_not_hold_chat_lock_while_calling_term(c):
+    """Chat.send nie może trzymać blokady Chat, wołając Term (Term._read woła Chat pod blokadą Term → zakleszczenie)."""
+    held = []
+
+    def send_message(self, t, on_fail=None):
+        res = []  # z innego wątku — RLock tego wątku i tak by „przeszedł”
+
+        def probe():
+            got = c.lock.acquire(timeout=1)
+            res.append(got)
+            if got:
+                c.lock.release()
+        th = threading.Thread(target=probe)
+        th.start()
+        th.join()
+        held.append(not res[0])
+    c.term = type("T", (), {"send_message": send_message, "phase": "claude"})()
+    c.send("Hej")
+    assert held == [False]
+
+
+def test_terminal_dialog_detection():
+    from studyflow import terminal
+    raw = "\x1b[1mDo\x1b[1Cyou\x1b[1Ctrust\x1b[1Cthe\x1b[1Cfiles\x1b[1Cin\x1b[1Cthis\x1b[1Cfolder?\x1b[0m"
+    assert terminal.dialog_pending(raw)
+    assert terminal.dialog_pending("Is this a project you created or one you trust?")
+    assert not terminal.dialog_pending("\x1b[2K> Cześć, w czym pomóc?")
+
+
+def test_terminal_idle_close_and_atomic_replay(c, monkeypatch):
+    from studyflow import terminal
+    t = terminal.get(c)
+    t.buf = "stary ekran"
+    q, first = terminal.subscribe(t)
+    assert first == {"type": "replay", "data": "stary ekran", "phase": ""} and not t.idle()
+    t._out("nowe")
+    assert q.get_nowait() == {"type": "out", "data": "nowe"} and q.empty()
+    terminal.unsubscribe(t, q)
+    assert not t.idle()  # dopiero co ktoś patrzył
+    t.last_active -= terminal.IDLE_CLOSE_S + 1
+    assert t.idle()
+    monkeypatch.setattr(chat, "session_saved", lambda s: False)
+    c.save()
+    terminal.close_idle()
+    assert c.term is None and terminal.get(c, create=False) is None
+    assert chat.get(c.id) is None and not c.path().exists()  # pusta, porzucona rozmowa znika
+
+
+FAKE_TUI = r'''
+import json, os, sys, uuid
+sid = sys.argv[sys.argv.index("--session-id") + 1]
+d = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "proj")
+os.makedirs(d, exist_ok=True)
+log = os.path.join(d, sid + ".jsonl")
+print("Fake Claude gotowy", flush=True)
+for line in sys.stdin:
+    text = line.replace("\x1b[200~", "").replace("\x1b[201~", "").strip()
+    if not text:
+        continue
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": text}}) + "\n")
+        f.write(json.dumps({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {
+            "id": "m", "role": "assistant", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "Echo: " + text}]}}) + "\n")
+    print("Echo: " + text, flush=True)
+'''
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ConPTY tylko na Windows")
+def test_term_roundtrip_real_pty(c, monkeypatch, tmp_path):
+    """Pełna ścieżka: pseudokonsola z (udawanym) Claude, wiadomość z czatu wklejona do CMD, dymki z zapisu rozmowy."""
+    from studyflow import terminal
+    if not terminal.available():
+        pytest.skip("brak pywinpty")
+    script = tmp_path / "fake_tui.py"
+    script.write_text(FAKE_TUI, encoding="utf-8")
+    shim = tmp_path / "claude.cmd"
+    shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    monkeypatch.setattr(chat, "server_port", 8765)
+    monkeypatch.setattr(terminal, "claude_exe", lambda: str(shim))
+    monkeypatch.setattr(terminal, "READY_QUIET_S", 0.3)
+
+    t = terminal.get(c)
+    try:
+        t.start(24, 100)
+        assert t.phase == "claude" and c.term is t
+        c.send("Cześć, zażółć gęślą jaźń")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not (c.messages and c.messages[-1].get("done")):
+            time.sleep(0.1)
+        assert [m["role"] for m in c.messages] == ["user", "assistant"]
+        assert c.messages[0]["text"] == "Cześć, zażółć gęślą jaźń"
+        assert c.messages[1]["parts"][0]["text"] == "Echo: Cześć, zażółć gęślą jaźń" and c.state == "idle"
+        assert "Echo: Cześć" in t.buf  # to samo widać w CMD
+    finally:
+        terminal.stop(c.id)
+    assert c.term is None and not t.alive()
