@@ -306,3 +306,33 @@ def test_lesson_is_only_the_skill(proj):
     proj.update(lambda d: d["settings"].update(lesson_command="moj-skill", lesson_base_prompt="Krótko."))
     assert claude_tools.lesson_input() == "/moj-skill"
     assert claude_tools.base_prompt_args("lesson_base_prompt", "fiz") == ["--append-system-prompt", "Krótko."]
+
+
+def test_console_data_start_sent_and_stats(c, monkeypatch, tmp_path):
+    """Konsola pokazuje polecenie startu, dokładnie wysłany tekst (z notatkami) i czas tury."""
+    script = tmp_path / "fake_claude.py"
+    script.write_text(FAKE_CLAUDE, encoding="utf-8")
+    monkeypatch.setattr(chat, "server_port", 8765)
+    monkeypatch.setattr(chat, "claude_exe", lambda: "claude")
+    monkeypatch.setattr(chat.Chat, "_cmd", lambda self, exe: [sys.executable, str(script)])
+    monkeypatch.setattr(chat.notes, "for_claude", lambda s, k: "## Termin\nkolokwium 20 stycznia")
+
+    c.send("Co będzie na kolokwium?")
+    first = c.messages[0]
+    assert first["start"]["cmd"].startswith("claude ") and first["start"]["cwd"]
+    assert first["sent"].startswith("## Termin") and first["sent"].endswith("Co będzie na kolokwium?")
+    deadline = time.monotonic() + 15
+    while c.state != "idle" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert c.messages[-1]["stats"]["cost"] == pytest.approx(0.001)
+    assert "Echo: ## Termin" in c.messages[-1]["parts"][0]["text"]  # Claude dostał notatki
+
+    c.send("A dalej?")  # ten sam proces, notatki bez zmian → bez startu i bez dopisku
+    assert "start" not in c.messages[-1] and "sent" not in c.messages[-1]
+    c.stop()
+
+
+def test_show_cmd_shortens_long_args():
+    shown = chat.show_cmd(["C:/x/claude.cmd", "-p", "--append-system-prompt", "x" * 500, "--name", "Fizyka - Wykład"])
+    assert shown.startswith("claude -p --append-system-prompt ")
+    assert "(+430 znaków)" in shown and '"Fizyka - Wykład"' in shown

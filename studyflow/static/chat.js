@@ -2,7 +2,10 @@
    Ładowany przed panel.js: korzysta z jego pomocników (h, api, icon, btn…) dopiero przy wywołaniu. */
 "use strict";
 
-const CHAT = { id: null, es: null, msgs: [], state: "idle", sid: null, kind: null, title: "", els: null };
+const CHAT = { id: null, es: null, msgs: [], state: "idle", sid: null, kind: null, title: "", els: null, mode: "chat",
+  hist: [], histI: 0, conHidden: new Set() };
+// Ustawienia → Claude → „Wygląd rozmowy”: dymki | dymki + konsola obok | sama konsola (ta sama rozmowa, ten sam proces)
+const CHAT_VIEWS = { chat: "Okno czatu (dymki)", split: "Czat i konsola obok siebie", console: "Sama konsola (jak CMD)" };
 const TOOL_LABEL = {
   Read: ["Czyta", "doc"], Glob: ["Szuka plików", "folder"], Grep: ["Szuka w materiałach", "folder"],
   Write: ["Zapisuje", "edit"], Edit: ["Poprawia", "edit"], MultiEdit: ["Poprawia", "edit"],
@@ -88,7 +91,8 @@ function viewChat(r) {
   const s = subj(sid);
   if (!s || !kindsOf(sid).includes(kind)) return h("div", { class: "page" }, emptyBox("chat", "Nie ma takich zajęć.", btn("Wróć", () => go("#przedmioty"))));
   closeChatStream();
-  Object.assign(CHAT, { id: cid || null, sid, kind, msgs: [], state: "idle", title: "", notes: true });
+  const mode = CHAT_VIEWS[(S.data.settings || {}).chat_view] ? S.data.settings.chat_view : "chat";
+  Object.assign(CHAT, { id: cid || null, sid, kind, msgs: [], state: "idle", title: "", notes: true, mode, conHidden: new Set() });
 
   const titleEl = h("span", { class: "chat-t" }, cid ? "…" : "Nowa rozmowa");
   const list = h("div", { class: "chat-inner" });
@@ -104,10 +108,12 @@ function viewChat(r) {
   const cmdBtn = (S.data.settings || {}).chat_cmd !== false
     ? btn("Przejdź do CMD", () => chatToCmd(), "ghost sm", "terminal", { title: "Ta sama rozmowa w oknie konsoli — Claude pamięta wszystko" }) : null;
   const compose = h("div", { class: "chat-compose" }, h("div", { class: "chat-box" }, input, sendBtn), h("div", { class: "chat-foot" }, status, h("div", { class: "row" }, notesLbl, stopBtn)));
-  CHAT.els = { list, scroll, input, sendBtn, stopBtn, status, titleEl, notesBox, cmdBtn };
+  const con = mode !== "chat" ? consoleEl(s, sid, kind) : null;
+  if (mode === "console") con.bar.append(notesLbl, stopBtn);  // bez okna czatu te przełączniki są na pasku konsoli
+  CHAT.els = { list, scroll, input, sendBtn, stopBtn, status, titleEl, notesBox, cmdBtn, con };
 
   const autosize = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; };
-  input.addEventListener("input", autosize);
+  input.addEventListener("input", () => { autosize(); if (con) { con.input.value = input.value; con.autosize(); } });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); } });
   sendBtn.addEventListener("click", sendChat);
 
@@ -136,7 +142,9 @@ function viewChat(r) {
     btn("Nowa", () => go(`#rozmowa/${sid}/${kind}`), "ghost sm", "plus", { title: "Nowa rozmowa" }),
     iconBtn("sliders", "Więcej", menu));
 
-  const page = h("div", { class: "page wide" }, h("div", { class: "chat" }, head, scroll, compose));
+  const main = h("div", { class: "chat-main" }, scroll, compose);
+  const page = h("div", { class: "page wide" }, h("div", { class: "chat" }, head,
+    h("div", { class: `chat-body ${mode}` }, mode !== "console" ? main : null, con ? con.root : null)));
   if (cid) {
     list.append(h("div", { class: "chat-loading" }, icon("loader", "spin"), "Wczytuję rozmowę…"));
     openStream(cid);
@@ -144,7 +152,7 @@ function viewChat(r) {
     renderEmpty();
   }
   updateChatState();
-  setTimeout(() => input.focus(), 50);
+  setTimeout(() => (mode === "console" ? con.input : input).focus(), 50);
   return page;
 }
 
@@ -167,9 +175,10 @@ function openStream(cid) {
     if (ev.type === "snapshot") {
       CHAT.msgs = ev.chat.messages || []; CHAT.state = ev.chat.state; CHAT.title = ev.chat.title;
       CHAT.notes = ev.chat.notes !== false; CHAT.els.notesBox.checked = CHAT.notes;
-      const { list } = CHAT.els; list.replaceChildren();
+      const { list, con } = CHAT.els; list.replaceChildren();
       if (!CHAT.msgs.length) renderEmpty(); else for (const m of CHAT.msgs) list.append(msgEl(m));
-      updateChatState(); scrollChat(true);
+      if (con) { con.out.replaceChildren(); for (const m of CHAT.msgs) if (!CHAT.conHidden.has(m.id)) con.out.append(conMsgEl(m)); }
+      updateChatState(); scrollChat(true); scrollCon(true);
     } else if (ev.type === "msg") {
       upsertMsg(ev.msg);
     } else if (ev.type === "state") {
@@ -180,7 +189,14 @@ function openStream(cid) {
 }
 
 function upsertMsg(m) {
-  const { list } = CHAT.els;
+  const { list, con } = CHAT.els;
+  if (con && !CHAT.conHidden.has(m.id)) {
+    const nearC = conNearBottom();
+    const old = con.out.querySelector(`[data-mid="${m.id}"]`);
+    const el = conMsgEl(m);
+    if (old) old.replaceWith(el); else con.out.append(el);
+    if (nearC || m.role === "user") scrollCon();
+  }
   const near = nearBottom();
   const i = CHAT.msgs.findIndex((x) => x.id === m.id);
   if (i >= 0) CHAT.msgs[i] = m; else CHAT.msgs.push(m);
@@ -261,12 +277,23 @@ function updateChatState() {
   if (e.cmdBtn) e.cmdBtn.hidden = !CHAT.id;
   e.status.textContent = busy ? "Claude pisze…" : asking ? "Claude czeka na Twoją odpowiedź — kliknij albo napisz poniżej" : "Enter — wyślij · Shift+Enter — nowa linia";
   e.input.placeholder = asking ? "Twoja odpowiedź…" : `Napisz do Claude o zajęciach „${kindName(CHAT.sid, CHAT.kind)}”…`;
+  if (e.con) {
+    e.con.prompt.textContent = asking ? "?" : ">";
+    e.con.input.placeholder = asking ? "numer odpowiedzi albo własna odpowiedź" : "";
+  }
 }
 
-async function sendChat() {
-  const e = CHAT.els; const text = e.input.value.trim();
+// Szkic wiadomości jest wspólny dla okna czatu i konsoli (w widoku „obok siebie” widać go po obu stronach)
+function setDraft(text) {
+  const e = CHAT.els;
+  e.input.value = text; e.input.style.height = "auto";
+  if (e.con) { e.con.input.value = text; e.con.autosize(); }
+}
+
+async function sendChat(arg) {
+  const e = CHAT.els; const text = (typeof arg === "string" ? arg : e.input.value).trim();
   if (!text || CHAT.state === "thinking") return;
-  e.input.value = ""; e.input.style.height = "auto";
+  setDraft("");
   try {
     if (!CHAT.id) {
       const c = await api("/api/chat", "POST", { subject: CHAT.sid, kind: CHAT.kind, notes: CHAT.notes });
@@ -275,7 +302,98 @@ async function sendChat() {
       return;
     }
     await api(`/api/chat/${CHAT.id}/send`, "POST", { text });
-  } catch (err) { e.input.value = text; }
+  } catch (err) { setDraft(text); }
+}
+
+// ---------------------------------------------------------------- konsola (czarne okno jak CMD)
+// To ta sama rozmowa co w dymkach, tylko pokazana surowo: polecenie startu Claude, dokładnie wysłany tekst (z notatkami),
+// narzędzia, odpowiedzi, pytania z numerami. Pisać można w obu miejscach — wynik widać w obu.
+function consoleEl(s, sid, kind) {
+  const out = h("div", { class: "con-out", role: "log", "aria-live": "polite" });
+  const prompt = h("span", { class: "con-prompt" }, ">");
+  const input = h("textarea", { rows: 1, spellcheck: "false", "aria-label": "Polecenie dla Claude" });
+  const autosize = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; };
+  const bar = h("div", { class: "con-bar" }, icon("terminal"), h("span", { class: "grow con-title" }, `Claude Code — ${s.name} · ${kindName(sid, kind)}`));
+  const banner = h("div", { class: "con-banner" },
+    h("div", {}, "StudyFlow · konsola Claude Code"),
+    h("div", { class: "con-dim" }, "Ta sama rozmowa co w oknie czatu: widać tu dokładnie, co idzie do Claude i co wraca."),
+    h("div", { class: "con-dim" }, "Enter — wyślij · Shift+Enter — nowa linia · ↑↓ — poprzednie · Ctrl+C — przerwij · cls — wyczyść ekran"));
+  const scroller = h("div", { class: "con-scroll" }, banner, out, h("div", { class: "con-in" }, prompt, input));
+  const root = h("div", { class: "con", tabindex: "-1" }, bar, scroller);
+
+  input.addEventListener("input", () => { autosize(); CHAT.els.input.value = input.value; });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); conSubmit(); return; }
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !input.value.includes("\n") && CHAT.hist.length) {
+      e.preventDefault();
+      CHAT.histI = Math.max(0, Math.min(CHAT.hist.length, CHAT.histI + (e.key === "ArrowUp" ? -1 : 1)));
+      setDraft(CHAT.hist[CHAT.histI] || "");
+    }
+  });
+  root.addEventListener("keydown", (e) => {  // Ctrl+C: z zaznaczeniem kopiuje, bez — przerywa Claude (jak w CMD)
+    if (!(e.ctrlKey && (e.key === "c" || e.key === "C"))) return;
+    const sel = String(window.getSelection() || "") || (input.selectionStart !== input.selectionEnd);
+    if (sel) return;
+    e.preventDefault();
+    if (CHAT.id && CHAT.state !== "idle") api(`/api/chat/${CHAT.id}/stop`, "POST");
+    else setDraft("");
+  });
+  scroller.addEventListener("click", () => { if (!String(window.getSelection() || "")) input.focus(); });
+  return { root, bar, out, scroller, input, prompt, autosize };
+}
+
+function conSubmit() {
+  const con = CHAT.els.con; let text = con.input.value;
+  if (!text.trim()) return;
+  if (/^\s*cls\s*$/i.test(text)) {  // jak w CMD: czyści tylko ekran, rozmowa zostaje
+    for (const m of CHAT.msgs) CHAT.conHidden.add(m.id);
+    con.out.replaceChildren(); setDraft(""); return;
+  }
+  CHAT.hist.push(text); CHAT.histI = CHAT.hist.length;
+  if (CHAT.state === "asking") text = askByNumber(text);
+  sendChat(text);
+}
+
+// W konsoli odpowiedź na pytanie Claude można podać numerem opcji („2”, przy wielokrotnym wyborze „1,3”)
+function askByNumber(text) {
+  const p = CHAT.msgs.flatMap((m) => m.parts || []).filter((x) => x.type === "ask" && x.answer == null).pop();
+  if (!p || !/^\s*\d+(\s*[,; ]\s*\d+)*\s*$/.test(text)) return text;
+  const nums = text.match(/\d+/g).map(Number);
+  if (nums.some((n) => n < 1 || n > (p.options || []).length) || (!p.multi && nums.length > 1)) return text;
+  return nums.map((n) => p.options[n - 1]).join(", ");
+}
+
+const conNearBottom = () => { const s = CHAT.els.con.scroller; return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
+const scrollCon = () => { const c = CHAT.els && CHAT.els.con; if (c) requestAnimationFrame(() => { c.scroller.scrollTop = c.scroller.scrollHeight; }); };
+const fmtSec = (ms) => (ms >= 60000 ? `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s` : `${(ms / 1000).toFixed(1).replace(".", ",")} s`);
+
+function conMsgEl(m) {
+  const el = h("div", { class: "con-msg", "data-mid": m.id });
+  const line = (cls, ...kids) => h("div", { class: "con-l " + cls }, ...kids);
+  if (m.role === "user") {
+    if (m.start) el.append(line("cmd", h("span", { class: "con-dim" }, `${m.start.cwd}>`), m.start.cmd));
+    const extra = m.sent ? (m.sent.endsWith(m.text) ? m.sent.slice(0, -m.text.length) : m.sent + "\n") : "";
+    if (extra) el.append(line("con-dim", h("span", { class: "con-tag" }, "+ dołączone do wiadomości (notatki KONTEKST.md):"), "\n" + extra.trimEnd()));
+    el.append(line("user", h("span", { class: "con-p" }, "> "), m.text));
+    return el;
+  }
+  for (const p of m.parts || []) {
+    if (p.type === "text" && p.text.trim()) el.append(line("text", h("span", { class: "con-dot" }, "● "), p.text.trim()));
+    else if (p.type === "tool") {
+      el.append(line("tool " + (p.status || ""), h("span", { class: "con-dot" }, "● "), h("b", {}, p.name), `(${p.target || ""})`),
+        line("con-dim", "  ⎿  " + (p.status === "running" ? "…" : p.status === "error" ? "nie wyszło" : "gotowe")));
+    } else if (p.type === "ask") {
+      el.append(line("ask", "? " + p.question), ...(p.options || []).map((o, i) => line("ask-o", `  [${i + 1}] ${o}`)));
+      if (p.answer != null) el.append(line(p.cancelled ? "con-dim" : "ans", p.cancelled ? "  (bez odpowiedzi)" : `  → ${p.answer}`));
+      else el.append(line("con-dim", p.multi ? "  Wpisz numery (np. 1,3) albo własną odpowiedź i naciśnij Enter" : "  Wpisz numer albo własną odpowiedź i naciśnij Enter"));
+    }
+  }
+  const waiting = (m.parts || []).some((p) => p.type === "ask" && p.answer == null);
+  if (!m.done && CHAT.state !== "idle" && !waiting) el.append(line("con-dim", h("span", { class: "con-spin" }), " Claude pracuje… (Ctrl+C — przerwij)"));
+  if (m.error) el.append(line("err", "✗ " + m.error));
+  if (m.note) el.append(line("con-dim", "# " + m.note));
+  if (m.done && m.stats && m.stats.ms) el.append(line("con-dim", `✓ ${fmtSec(m.stats.ms)}${m.stats.turns ? ` · ${plural(m.stats.turns, "krok", "kroki", "kroków")}` : ""}`));
+  return el;
 }
 
 // „Zrób lekcję” w rozmowie: sam skill lekcji (domyślnie /teach) + ewentualny tekst z pola wiadomości

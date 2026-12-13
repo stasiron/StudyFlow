@@ -702,6 +702,9 @@ def archive_subject(sid: str, item: dict = Body(...)):
     return _set_archived(get_store(), sid, bool(item.get("archived", True)))
 
 
+CHAT_VIEWS = ("chat", "split", "console")  # Ustawienia → Claude → „Wygląd rozmowy” (chat.js)
+
+
 @app.post("/api/settings")
 def save_settings(item: dict = Body(...)):
     store = get_store()
@@ -717,6 +720,8 @@ def save_settings(item: dict = Body(...)):
         for k in ("lesson_command", "lesson_base_prompt", "chat_base_prompt"):
             if isinstance(item.get(k), str):
                 st[k] = item[k].strip()[:20000]
+        if item.get("chat_view") in CHAT_VIEWS:
+            st["chat_view"] = item["chat_view"]
         if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
             st["autostart_chat"] = item["autostart_chat"]
         if isinstance(item.get("engine"), dict):

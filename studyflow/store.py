@@ -80,6 +80,7 @@ DEFAULT_DATA: dict[str, Any] = {
         "claude_site_info": True,     # dołączaj dane StudyFlow: gdzie zapisywać lekcje, wygląd (claude_tools.STUDYFLOW_INFO)
         "claude_lang_info": True,     # dołączaj język nauki i terminologię
         "chat_cmd": True,             # w rozmowie przycisk „Przejdź do CMD” (ta sama sesja w oknie konsoli)
+        "chat_view": "chat",          # wygląd rozmowy: "chat" (dymki) | "split" (dymki + konsola) | "console" (konsola)
         "engine": {
             "model": "large-v3",
             "device": "auto",         # auto | cuda | cpu

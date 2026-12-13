@@ -184,9 +184,10 @@ class Chat:
         return ["--resume", self.session] if self.started or session_saved(self.session) \
             else ["--session-id", self.session]
 
-    def _ensure_proc(self):
+    def _ensure_proc(self) -> dict | None:
+        """Uruchamia proces Claude, jeśli nie działa. Zwraca {cwd, cmd} do podglądu w konsoli, gdy wystartował."""
         if self.proc and self.proc.poll() is None:
-            return
+            return None
         exe = claude_exe()
         if not exe:
             raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`). Ustawienia → Claude pokażą, jak go zainstalować.")
@@ -196,13 +197,15 @@ class Chat:
         env = clean_env()
         env["MCP_TOOL_TIMEOUT"] = str(2 * 3600 * 1000)  # pytanie do ucznia może czekać
         self.stderr = []
+        cmd = self._cmd(exe)
         self.proc = subprocess.Popen(
-            self._cmd(exe), cwd=str(folder), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            cmd, cwd=str(folder), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=NO_WINDOW)
         proc = self.proc
         threading.Thread(target=self._read_out, args=(proc,), name=f"chat-{self.id}", daemon=True).start()
         threading.Thread(target=self._read_err, args=(proc,), name=f"chat-err-{self.id}", daemon=True).start()
         log.info("Rozmowa %s: start Claude (%s)", self.id, "wznowienie" if self.started else "nowa")
+        return {"cwd": str(folder), "cmd": show_cmd(cmd)}
 
     def _read_err(self, proc: subprocess.Popen):
         assert proc.stderr
@@ -296,6 +299,8 @@ class Chat:
                 self.emit_msg(self.cur)
         elif t == "result":
             self.cost += float(ev.get("total_cost_usd") or 0)
+            stats = {"cost": round(float(ev.get("total_cost_usd") or 0), 4), "ms": int(ev.get("duration_ms") or 0),
+                     "turns": int(ev.get("num_turns") or 0)}
             err = ev.get("result") if ev.get("is_error") else None
             denied = ev.get("permission_denials") or []
             note = None
@@ -305,12 +310,12 @@ class Chat:
             if not err and self.notes_pending:  # Claude naprawdę dostał notatki
                 self.notes_sent = self.notes_pending
             self.notes_pending = ""
-            self._finish_cur(error=err, note=note)
+            self._finish_cur(error=err, note=note, stats=stats)
             self.updated = time.time()
             self.set_state("idle")
             self.save()
 
-    def _finish_cur(self, error: str | None = None, note: str | None = None):
+    def _finish_cur(self, error: str | None = None, note: str | None = None, stats: dict | None = None):
         if self.cur is None:
             if not error:
                 return
@@ -323,6 +328,8 @@ class Chat:
             self.cur["error"] = str(error)[:600]
         if note:
             self.cur["note"] = note
+        if stats:
+            self.cur["stats"] = stats  # konsola: czas i koszt tury
         self.emit_msg(self.cur)
         self.cur = None
         self._streamed.clear()
@@ -340,8 +347,13 @@ class Chat:
                 return
             if self.state != "idle":
                 raise RuntimeError("Claude jeszcze odpowiada — poczekaj albo kliknij „Zatrzymaj”.")
-            self._ensure_proc()
+            start = self._ensure_proc()
+            sent = self._with_notes(text)
             m = {"id": new_id(), "role": "user", "text": text, "ts": time.time()}
+            if sent != text:
+                m["sent"] = sent    # konsola pokazuje dokładnie to, co dostał Claude (z notatkami)
+            if start:
+                m["start"] = start  # konsola: polecenie, którym wystartował proces Claude
             self.messages.append(m)
             if not self.title:
                 self.title = text.splitlines()[0][:70]
@@ -351,7 +363,7 @@ class Chat:
             self.emit_msg(m)
             self.set_state("thinking")
             line = json.dumps({"type": "user", "message": {"role": "user", "content": [
-                {"type": "text", "text": self._with_notes(text)}]}}, ensure_ascii=False)
+                {"type": "text", "text": sent}]}}, ensure_ascii=False)
             try:
                 assert self.proc and self.proc.stdin
                 self.proc.stdin.write(line + "\n")
@@ -501,6 +513,17 @@ class Chat:
             proc.wait(timeout=10)
         except (OSError, AssertionError, subprocess.TimeoutExpired):
             _kill(proc)
+
+
+def show_cmd(cmd: list[str]) -> str:
+    """Polecenie startu Claude do podglądu w konsoli: `claude` zamiast pełnej ścieżki, długie argumenty (prompt
+    systemowy) skrócone — cały prompt pokazują Ustawienia → Claude."""
+    out = ["claude"]
+    for a in cmd[1:]:
+        if len(a) > 90:
+            a = f"{a[:70]}… (+{len(a) - 70} znaków)"
+        out.append(f'"{a}"' if not a or any(ch in a for ch in ' "') else a)
+    return " ".join(out)
 
 
 def _kill(proc: subprocess.Popen):
