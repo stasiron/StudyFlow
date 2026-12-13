@@ -28,7 +28,7 @@ body:
     attributes:
       label: Wersja StudyFlow
       description: Ustawienia → O programie
-      placeholder: "0.8.0"
+      placeholder: "0.8.1"
     validations:
       required: true
   - type: dropdown
