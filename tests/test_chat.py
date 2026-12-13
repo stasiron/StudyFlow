@@ -353,18 +353,95 @@ def test_transcript_commands_and_interrupt(c):
 
 def test_send_goes_to_term_with_notes(c, monkeypatch):
     sent = []
-    c.term = type("T", (), {"send_message": lambda self, t: sent.append(t), "phase": "claude",
+    c.term = type("T", (), {"send_message": lambda self, t, on_fail=None: sent.append(t), "phase": "claude",
                             "interrupt": lambda self: sent.append("ESC")})()
     monkeypatch.setattr(chat.notes, "for_claude", lambda s, k: "## Termin\nkolokwium 20 stycznia")
     c.send("Co będzie na kolokwium?")
     assert sent[0].startswith("## Termin") and sent[0].endswith("Co będzie na kolokwium?")
-    assert c.messages == [] and c.notes_sent  # dymek dopiero z zapisu Claude Code; notatki wysłane raz
+    assert [m["text"] for m in c.messages] == ["Co będzie na kolokwium?"] and c.notes_sent  # dymek od razu
+    assert c.state == "thinking"
     c.handle_transcript(_tr("user", sent[0], "u1"))
-    assert c.messages[0]["text"] == "Co będzie na kolokwium?"  # w dymku bez doklejonych notatek
+    assert [m["text"] for m in c.messages] == ["Co będzie na kolokwium?"]  # Claude go przyjął: bez drugiego dymka
     c.send("A dalej?")
     assert sent[1] == "A dalej?"
     c.interrupt()
     assert sent[-1] == "ESC" and c.proc is None
+
+
+def test_term_send_failure_shows_error_and_resends_notes(c, monkeypatch):
+    fails = []
+    c.term = type("T", (), {"send_message": lambda self, t, on_fail=None: fails.append((t, on_fail)), "phase": "claude"})()
+    monkeypatch.setattr(chat.notes, "for_claude", lambda s, k: "## Termin\nkolokwium")
+    c.send("Pierwsza")
+    sent, on_fail = fails[0]
+    assert c.notes_sent
+    on_fail("Claude czeka w okienku.")
+    assert c.notes_sent == "" and c.state == "idle"  # notatki pójdą z następną wiadomością
+    assert c.messages[-1]["role"] == "assistant" and "nie dotarła" in c.messages[-1]["error"]
+    c.send("Druga")
+    assert fails[1][0].startswith("## Termin")
+
+    def boom(self, t, on_fail=None):
+        raise RuntimeError("Nie znaleziono Claude Code")
+    c.term = type("T", (), {"send_message": boom, "phase": ""})()
+    c.send("Trzecia")  # bez wyjątku: komunikat w rozmowie
+    assert "Nie znaleziono Claude Code" in c.messages[-1]["error"]
+    assert c.notes_sent  # notatki z „Druga” (nie odrzuconej) zostają wysłane
+
+
+def test_transcript_skips_compact_summary(c):
+    c.handle_transcript(_tr("user", "Cześć", "u1"))
+    c.handle_transcript({**_tr("user", "This session is being continued from a previous conversation…", "u2"),
+                         "isCompactSummary": True, "isVisibleInTranscriptOnly": True})
+    assert [m["text"] for m in c.messages if m["role"] == "user"] == ["Cześć"]
+
+
+def test_send_does_not_hold_chat_lock_while_calling_term(c):
+    """Chat.send nie może trzymać blokady Chat, wołając Term (Term._read woła Chat pod blokadą Term → zakleszczenie)."""
+    held = []
+
+    def send_message(self, t, on_fail=None):
+        res = []  # z innego wątku — RLock tego wątku i tak by „przeszedł”
+
+        def probe():
+            got = c.lock.acquire(timeout=1)
+            res.append(got)
+            if got:
+                c.lock.release()
+        th = threading.Thread(target=probe)
+        th.start()
+        th.join()
+        held.append(not res[0])
+    c.term = type("T", (), {"send_message": send_message, "phase": "claude"})()
+    c.send("Hej")
+    assert held == [False]
+
+
+def test_terminal_dialog_detection():
+    from studyflow import terminal
+    raw = "\x1b[1mDo\x1b[1Cyou\x1b[1Ctrust\x1b[1Cthe\x1b[1Cfiles\x1b[1Cin\x1b[1Cthis\x1b[1Cfolder?\x1b[0m"
+    assert terminal.dialog_pending(raw)
+    assert terminal.dialog_pending("Is this a project you created or one you trust?")
+    assert not terminal.dialog_pending("\x1b[2K> Cześć, w czym pomóc?")
+
+
+def test_terminal_idle_close_and_atomic_replay(c, monkeypatch):
+    from studyflow import terminal
+    t = terminal.get(c)
+    t.buf = "stary ekran"
+    q, first = terminal.subscribe(t)
+    assert first == {"type": "replay", "data": "stary ekran", "phase": ""} and not t.idle()
+    t._out("nowe")
+    assert q.get_nowait() == {"type": "out", "data": "nowe"} and q.empty()
+    terminal.unsubscribe(t, q)
+    assert not t.idle()  # dopiero co ktoś patrzył
+    t.last_active -= terminal.IDLE_CLOSE_S + 1
+    assert t.idle()
+    monkeypatch.setattr(chat, "session_saved", lambda s: False)
+    c.save()
+    terminal.close_idle()
+    assert c.term is None and terminal.get(c, create=False) is None
+    assert chat.get(c.id) is None and not c.path().exists()  # pusta, porzucona rozmowa znika
 
 
 FAKE_TUI = r'''

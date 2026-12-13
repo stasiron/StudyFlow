@@ -324,6 +324,8 @@ class Chat:
         """Linia ~/.claude/projects/…/<sesja>.jsonl. Pomija wątki pomocnicze (subagenty) i wpisy techniczne."""
         if d.get("isSidechain") or d.get("isMeta") or d.get("type") not in ("user", "assistant"):
             return
+        if d.get("isCompactSummary") or d.get("isVisibleInTranscriptOnly"):
+            return  # streszczenie po /compact (albo samoczynnym skróceniu kontekstu) to nie wiadomość ucznia
         with self.lock:
             uid = d.get("uuid") or ""
             if uid:
@@ -359,26 +361,56 @@ class Chat:
             self.save()
             return
         self._finish_cur()  # poprzednia odpowiedź bez końca tury (np. przerwana)
-        m = {"id": new_id(), "role": "user", "text": self._own_text(text)[:20000], "ts": time.time()}
-        self.messages.append(m)
-        if not self.title:
-            self.title = m["text"].splitlines()[0][:70]
         self.started = True
+        self.updated = time.time()
+        self.last_active = time.monotonic()
+        own, mid = self._own_text(text)
+        if not (mid and any(m.get("id") == mid for m in self.messages)):  # z czatu: dymek już jest
+            m = {"id": new_id(), "role": "user", "text": own[:20000], "ts": time.time()}
+            self.messages.append(m)
+            if not self.title:
+                self.title = m["text"].splitlines()[0][:70]
+            self.emit_msg(m)
+        self.set_state("thinking")
+        self.save()
+
+    def _own_text(self, text: str) -> tuple[str, str | None]:
+        """Wiadomość z czatu wklejona do CMD (może być z notatkami) → (tekst ucznia, id jego dymka). Porównanie bez
+        białych znaków — Claude Code zapisuje wklejkę po swojemu (końce linii, spacje)."""
+        flat = " ".join(text.split())
+        for sent, (own, mid, _prev) in list(self._term_sent.items()):
+            if flat == " ".join(sent.split()) or flat.endswith(" ".join(own.split())) and flat.startswith(" ".join(sent.split()[:3])):
+                del self._term_sent[sent]
+                return own, mid
+        return text, None
+
+    def _term_queue(self, text: str) -> str:
+        """Wiadomość z czatu do Claude w CMD (wołane z blokadą): dymek od razu, tekst do wklejenia (z notatkami)."""
+        sent = self._with_notes(text)
+        prev_notes = self.notes_sent
+        if self.notes_pending:  # cofane w term_send_failed, gdy wiadomość nie dotrze
+            self.notes_sent, self.notes_pending = self.notes_pending, ""
+        m = {"id": new_id(), "role": "user", "text": text, "ts": time.time()}
+        self.messages.append(m)  # bieżąca odpowiedź Claude (self.cur) zostaje — Claude dokończy ją przed tą
+        self._term_sent[sent.strip()] = (text, m["id"], prev_notes)
+        if not self.title:
+            self.title = text.splitlines()[0][:70]
         self.updated = time.time()
         self.last_active = time.monotonic()
         self.emit_msg(m)
         self.set_state("thinking")
         self.save()
+        return sent
 
-    def _own_text(self, text: str) -> str:
-        """Wiadomość z czatu wklejona do CMD razem z notatkami: w dymku sam tekst ucznia. Porównanie bez białych
-        znaków — Claude Code zapisuje wklejkę po swojemu (końce linii, spacje)."""
-        flat = " ".join(text.split())
-        for sent, own in list(self._term_sent.items()):
-            if flat == " ".join(sent.split()) or flat.endswith(" ".join(own.split())) and flat.startswith(" ".join(sent.split()[:3])):
-                del self._term_sent[sent]
-                return own
-        return text
+    def term_send_failed(self, sent: str, why: str):
+        """Wiadomość z czatu nie dotarła do Claude w CMD: komunikat w rozmowie, notatki pójdą z następną."""
+        with self.lock:
+            entry = self._term_sent.pop(sent.strip(), None)
+            if entry:
+                self.notes_sent = entry[2]
+            self._finish_cur(error=f"Ta wiadomość nie dotarła do Claude w CMD. {why}".strip())
+            self.set_state("idle")
+            self.save()
 
     def _transcript_assistant(self, msg: dict):
         shown = False
@@ -403,6 +435,10 @@ class Chat:
     def term_claude_closed(self):
         """Claude w CMD się zamknął (albo panel go zamknął): niedokończona odpowiedź zostaje przerwana."""
         with self.lock:
+            for _own, _mid, prev in self._term_sent.values():  # wklejone, ale Claude ich nie przyjął
+                self.notes_sent = prev
+                break
+            self._term_sent.clear()
             for a in self.asks.values():
                 if a["answer"] is None:
                     a["cancelled"] = True
@@ -456,15 +492,16 @@ class Chat:
             if pending:  # wiadomość w trakcie pytania = odpowiedź na nie
                 self.answer(pending[-1]["id"], text)
                 return
-            if self.term is not None:  # Claude w CMD w panelu: wiadomość wklejona tam (Claude sam ją zakolejkuje)
-                sent = self._with_notes(text)
-                if sent != text:
-                    self._term_sent[sent.strip()] = text
-                if self.notes_pending:
-                    self.notes_sent, self.notes_pending = self.notes_pending, ""
-                self.term.send_message(sent)
-                self.save()
-                return
+            term = self.term
+            if term is not None:
+                sent = self._term_queue(text)
+        if term is not None:  # Claude w CMD w panelu: wklejamy tam, bez blokady Chat (kolejność blokad Term → Chat)
+            try:
+                term.send_message(sent, lambda why: self.term_send_failed(sent, why))
+            except RuntimeError as e:
+                self.term_send_failed(sent, str(e))
+            return
+        with self.lock:
             if self.state != "idle":
                 raise RuntimeError("Claude jeszcze odpowiada — poczekaj albo kliknij „Zatrzymaj”.")
             self._ensure_proc()
@@ -719,6 +756,18 @@ def delete(cid: str) -> bool:
     return True
 
 
+def discard_empty(cid: str) -> bool:
+    """Rozmowa otwarta i porzucona bez żadnej wiadomości (np. „Nowa” w widoku CMD) znika bez śladu."""
+    c = _chats.get(cid)
+    if not c or c.messages or c.proc or c.subs or c.term is not None or session_saved(c.session):
+        return False
+    with _lock:
+        _chats.pop(cid, None)
+    c.path().unlink(missing_ok=True)
+    (chats_dir() / f"{cid}.mcp.json").unlink(missing_ok=True)
+    return True
+
+
 def stop_all():
     for c in list(_chats.values()):
         if c.proc:
@@ -726,6 +775,7 @@ def stop_all():
 
 
 def _reaper():
+    from . import terminal  # noqa: PLC0415 — terminal importuje chat
     while True:
         time.sleep(60)
         for c in list(_chats.values()):
@@ -733,6 +783,10 @@ def _reaper():
                 c.close_idle()
             except Exception:  # noqa: BLE001
                 log.exception("Zamykanie rozmowy")
+        try:
+            terminal.close_idle()
+        except Exception:  # noqa: BLE001
+            log.exception("Zamykanie CMD")
 
 
 threading.Thread(target=_reaper, name="chat-reaper", daemon=True).start()

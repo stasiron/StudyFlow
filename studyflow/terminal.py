@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -31,6 +32,23 @@ BUFFER_CHARS = 400_000     # tyle wyjścia pamiętamy, żeby po odświeżeniu pa
 TAIL_POLL_S = 0.4
 READY_QUIET_S = 0.8        # Claude gotowy na wklejenie: coś już wypisał i od tej chwili jest cisza
 READY_TIMEOUT_S = 20
+IDLE_CLOSE_S = chat.IDLE_CLOSE_S  # nikt nie patrzy i nic się nie dzieje → CMD z Claude się zamyka (wróci po otwarciu)
+SCREEN_CHARS = 20_000      # tyle wyjścia od startu Claude / ostatniego klawisza sprawdzamy pod kątem okienek startowych
+
+# Okienka Claude Code przy starcie, w które nie wolno wklejać wiadomości (Enter by je zatwierdził): zaufanie
+# do folderu, logowanie, wybór motywu. Porównanie bez spacji — ConPTY zamienia spacje na ruchy kursora.
+_DIALOGS = re.compile(r"trustthisfolder|trustthefilesinthisfolder|projectyoucreatedoroneyoutrust|"
+                      r"selectloginmethod|choosethetextstyle")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+
+
+def _screen_text(raw: str) -> str:
+    """Wyjście konsoli bez sekwencji sterujących i bez białych znaków, małymi literami."""
+    return re.sub(r"\s+", "", _ANSI.sub(" ", raw)).lower()
+
+
+def dialog_pending(raw: str) -> bool:
+    return bool(_DIALOGS.search(_screen_text(raw)))
 
 try:
     import winpty  # type: ignore[import-not-found]
@@ -68,7 +86,11 @@ class Term:
         self.size = (30, 100)            # (wiersze, kolumny)
         self.last_out = 0.0
         self.started_at = 0.0
+        self.last_active = time.monotonic()  # ostatnie wyjście, klawisz albo koniec podglądu w panelu
+        self.booted = False              # Claude po starcie narysował okno i ucichł — dalej wklejamy od razu
+        self.screen = ""                 # wyjście od startu Claude albo od ostatniego klawisza (okienka startowe)
         self.lock = threading.RLock()
+        self._paste_lock = threading.Lock()
         self._tail_stop = threading.Event()
         self._tail: threading.Thread | None = None
 
@@ -76,7 +98,8 @@ class Term:
     def _out(self, data: str):
         with self.lock:
             self.buf = (self.buf + data)[-BUFFER_CHARS:]
-            self.last_out = time.monotonic()
+            self.screen = (self.screen + data)[-SCREEN_CHARS:]
+            self.last_out = self.last_active = time.monotonic()
             for q in list(self.subs):
                 try:
                     q.put_nowait({"type": "out", "data": data})
@@ -108,6 +131,9 @@ class Term:
             self._spawn_claude()
 
     def _spawn_claude(self):
+        """Wołane z self.lock. Kolejność blokad zawsze Term → Chat (Chat.send nie trzyma swojej, wołając Term)."""
+        if not available():
+            raise RuntimeError("Wbudowany CMD działa tylko na Windows (brak pakietu pywinpty).")
         c = self.chat
         exe = claude_exe()
         if not exe:
@@ -118,14 +144,24 @@ class Term:
             c.stop()
         folder = ensure_class(get_store(), c.subject, c.kind)
         prog, safe = _exe_for_pty(exe)
+        # Jak czat `claude -p`: bez Bash i tylko mostek StudyFlow z MCP. AskUserQuestion zostaje — w CMD
+        # odpowiada się na nie natywnie.
         args = [*c._session_args(), "--permission-mode", "acceptEdits", "--allowedTools", chat.CHAT_TOOLS,
-                "--mcp-config", str(c._mcp_config()), "--name", class_title(c.subject, c.kind)]
-        if safe:  # przez claude.cmd prompt systemowy z < > & nie przejdzie bezpiecznie — wtedy bez niego
+                "--disallowedTools", "Bash", "--mcp-config", str(c._mcp_config()), "--strict-mcp-config",
+                "--name", class_title(c.subject, c.kind)]
+        if safe:
             args += base_prompt_args("chat_base_prompt", c.subject)
+        else:  # przez claude.cmd prompt systemowy z < > & nie przejdzie bezpiecznie — wtedy bez niego
+            log.warning("Rozmowa %s: Claude Code przez %s — CMD bez promptu bazowego StudyFlow", c.id, Path(exe).name)
         env = clean_env()
         env["MCP_TOOL_TIMEOUT"] = str(2 * 3600 * 1000)
-        self._spawn([prog, *args], folder, env, "claude")
         self.started_at = time.monotonic()
+        self.booted, self.screen = False, ""
+        try:
+            self._spawn([prog, *args], folder, env, "claude")
+        except Exception as e:  # noqa: BLE001 — pywinpty zgłasza różne wyjątki
+            log.exception("Start Claude w CMD")
+            raise RuntimeError(f"Nie udało się uruchomić CMD z Claude: {e}") from None
         self._start_tail()
         log.info("Rozmowa %s: Claude w CMD (%s)", c.id, "wznowienie" if "--resume" in args else "nowa")
 
@@ -153,8 +189,12 @@ class Term:
         with self.lock:
             if self.proc is not proc:  # zamknięty przez nas (restart, stop)
                 return
+        if phase == "claude":  # poza blokadą Term — Chat bierze swoją
+            self.chat.term_claude_closed()
+        with self.lock:
+            if self.proc is not proc:
+                return
             if phase == "claude":
-                self.chat.term_claude_closed()
                 self._out("\r\n\x1b[90m[Claude zakończył pracę — to zwykły CMD w folderze zajęć. "
                           "Wiadomość z czatu albo przycisk „Uruchom Claude” wróci do tej samej rozmowy.]\x1b[0m\r\n")
                 try:
@@ -170,6 +210,13 @@ class Term:
             if not self.alive():
                 raise RuntimeError("CMD jest zamknięty")
             self.proc.write(data)
+            self.last_active = time.monotonic()
+
+    def type(self, data: str):
+        """Klawisze z panelu: uczeń sam coś robi w CMD (np. odpowiedział w okienku startowym Claude)."""
+        with self.lock:
+            self.write(data)
+            self.screen = ""
 
     def resize(self, rows: int, cols: int):
         self.size = (max(5, int(rows)), max(20, int(cols)))
@@ -183,31 +230,54 @@ class Term:
             self._kill()
             self._spawn_claude()
 
-    def send_message(self, text: str):
-        """Wiadomość z okna czatu: wklejona do Claude w CMD (bracketed paste — wiele linii to jedna wiadomość) + Enter."""
+    def send_message(self, text: str, on_fail=None):
+        """Wiadomość z okna czatu: wklejona do Claude w CMD (bracketed paste — wiele linii to jedna wiadomość) + Enter.
+        on_fail(powód) — gdy nie dotarła (CMD się zamknął, Claude czeka w okienku startowym)."""
         with self.lock:
             if self.phase != "claude" or not self.alive():
                 self.restart_claude()
-        threading.Thread(target=self._paste_when_ready, args=(text,), daemon=True).start()
+        threading.Thread(target=self._paste_when_ready, args=(text, on_fail), daemon=True).start()
 
-    def _paste_when_ready(self, text: str):
+    def _wait_booted(self):
+        """Świeżo uruchomiony Claude musi najpierw narysować okno: coś wypisał i od tej chwili jest cisza. Potem
+        wklejamy od razu — Claude w trakcie odpowiedzi sam kolejkuje wiadomość (a jego animacja nie milknie)."""
         deadline = time.monotonic() + READY_TIMEOUT_S
-        while time.monotonic() < deadline:  # świeżo uruchomiony Claude musi najpierw narysować okno
-            quiet = time.monotonic() - self.last_out
-            if self.last_out > self.started_at and quiet > READY_QUIET_S:
+        while not self.booted and time.monotonic() < deadline:
+            if self.last_out > self.started_at and time.monotonic() - self.last_out > READY_QUIET_S:
                 break
             time.sleep(0.1)
-        try:
-            self.write("\x1b[200~" + text.replace("\r\n", "\n") + "\x1b[201~")
-            time.sleep(0.15)
-            self.write("\r")
-        except (RuntimeError, OSError) as e:
-            log.warning("Wklejenie wiadomości do CMD: %s", e)
+        self.booted = True
+
+    def _paste_when_ready(self, text: str, on_fail=None):
+        with self._paste_lock:  # dwie wiadomości naraz nie mogą się przeplatać
+            self._wait_booted()
+            try:
+                with self.lock:
+                    if self.phase == "claude" and dialog_pending(self.screen):
+                        raise RuntimeError("Claude w CMD czeka na Twoją odpowiedź w okienku (np. czy ufasz temu "
+                                           "folderowi). Odpowiedz w CMD i wyślij wiadomość jeszcze raz.")
+                    self.write("\x1b[200~" + text.replace("\r\n", "\n") + "\x1b[201~")
+                time.sleep(0.15)
+                self.write("\r")
+            except (RuntimeError, OSError) as e:
+                log.warning("Wklejenie wiadomości do CMD: %s", e)
+                if on_fail:
+                    try:
+                        on_fail(str(e) if isinstance(e, RuntimeError) else "CMD nie przyjął wiadomości.")
+                    except Exception:  # noqa: BLE001
+                        log.exception("Zgłoszenie nieudanej wiadomości")
 
     def interrupt(self):
         """„Zatrzymaj” w czacie = Esc w Claude Code (przerywa bieżącą odpowiedź, rozmowa zostaje)."""
-        if self.phase == "claude" and self.alive():
-            self.write("\x1b")
+        try:
+            if self.phase == "claude" and self.alive():
+                self.write("\x1b")
+        except (RuntimeError, OSError):  # Claude właśnie się zamknął
+            pass
+
+    def idle(self) -> bool:
+        """Nikt nie ogląda tego CMD i od dawna nic się w nim nie dzieje (pracujący Claude ciągle coś rysuje)."""
+        return not self.subs and time.monotonic() - self.last_active > IDLE_CLOSE_S
 
     def _kill(self):
         proc, self.proc, self.phase = self.proc, None, ""
@@ -303,12 +373,25 @@ def stop_all():
         stop(cid)
 
 
-def subscribe(t: Term) -> queue.Queue:
+def close_idle():
+    """Co minutę (chat._reaper): bezczynne CMD się zamykają; pusta, porzucona rozmowa znika z listy."""
+    for cid, t in list(_terms.items()):
+        if t.idle():
+            log.info("Rozmowa %s: zamykam bezczynny CMD z Claude", cid)
+            stop(cid)
+            chat.discard_empty(cid)
+
+
+def subscribe(t: Term) -> tuple[queue.Queue, dict]:
+    """Nowy podgląd: kolejka i zapamiętany ekran razem (pod blokadą), więc nic nie przepada i nic się nie powtarza."""
     q: queue.Queue = queue.Queue(maxsize=5000)
-    t.subs.append(q)
-    return q
+    with t.lock:
+        t.subs.append(q)
+        return q, {"type": "replay", "data": t.buf, "phase": t.phase}
 
 
 def unsubscribe(t: Term, q: queue.Queue):
-    if q in t.subs:
-        t.subs.remove(q)
+    with t.lock:
+        if q in t.subs:
+            t.subs.remove(q)
+        t.last_active = time.monotonic()

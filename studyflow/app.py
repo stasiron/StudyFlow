@@ -1253,6 +1253,8 @@ def term_start(cid: str, request: Request, item: dict = Body(default={})):
     try:
         t.start(item.get("rows"), item.get("cols"))
     except RuntimeError as e:
+        if not t.alive():
+            terminal.stop(cid)  # wiadomości z czatu wracają do `claude -p`, zamiast trafiać do martwego CMD
         raise HTTPException(400, str(e)) from None
     return {"ok": True, "phase": t.phase}
 
@@ -1260,7 +1262,7 @@ def term_start(cid: str, request: Request, item: dict = Body(default={})):
 @app.post("/api/chat/{cid}/term/input")
 def term_input(cid: str, request: Request, item: dict = Body(...)):
     try:
-        _term(cid, request).write(str(item.get("data") or ""))
+        _term(cid, request).type(str(item.get("data") or ""))
     except RuntimeError as e:
         raise HTTPException(409, str(e)) from None
     return {"ok": True}
@@ -1293,12 +1295,10 @@ def term_close(cid: str):
 def term_events(cid: str, request: Request):
     """Wyjście CMD (SSE): najpierw zapamiętany ekran, potem nowe dane na bieżąco."""
     t = _term(cid, request)
-    q = terminal.subscribe(t)
+    q, first = terminal.subscribe(t)  # ekran i kolejka razem — nic się nie powtórzy ani nie zgubi
 
     def gen():
         try:
-            with t.lock:
-                first = {"type": "replay", "data": t.buf, "phase": t.phase}
             yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
             while True:
                 try:
