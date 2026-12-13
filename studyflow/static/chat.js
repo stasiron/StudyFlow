@@ -6,6 +6,15 @@ const CHAT = { id: null, es: null, msgs: [], state: "idle", sid: null, kind: nul
 // Ustawienia → Claude → „Wygląd rozmowy”. W „obok siebie” i „sama konsola” w panelu działa prawdziwy CMD z Claude Code
 // (terminal.py) — ta sama rozmowa: dymki powstają z jej zapisu, a wiadomość z czatu trafia do CMD.
 const CHAT_VIEWS = { chat: "Okno czatu (dymki)", split: "Czat i CMD obok siebie", console: "Sam CMD z Claude" };
+const CHAT_VIEW_SHORT = { chat: "Czat", split: "Czat + CMD", console: "CMD" };  // przełącznik w nagłówku rozmowy
+
+// Przełącznik w nagłówku: ten sam zapis co Ustawienia → Claude → „Wygląd rozmowy”, rozmowa zostaje otwarta.
+async function setChatView(mode) {
+  if (mode === CHAT.mode) return;
+  try { await api("/api/settings", "POST", { chat_view: mode }); } catch { return; }
+  S.data.settings.chat_view = mode;
+  render(true);
+}
 const TOOL_LABEL = {
   Read: ["Czyta", "doc"], Glob: ["Szuka plików", "folder"], Grep: ["Szuka w materiałach", "folder"],
   Write: ["Zapisuje", "edit"], Edit: ["Poprawia", "edit"], MultiEdit: ["Poprawia", "edit"],
@@ -106,8 +115,11 @@ function viewChat(r) {
   notesBox.addEventListener("change", () => { CHAT.notes = notesBox.checked; if (CHAT.id) api(`/api/chat/${CHAT.id}/notes`, "POST", { on: CHAT.notes }); });
   const notesLbl = h("label", { class: "chat-notes", title: "Claude dostaje Twoje notatki (KONTEKST.md): termin zaliczenia, zakres, cele. Wysyłane tylko, gdy się zmieniły." },
     notesBox, "Dołącz notatki");
-  const cmdBtn = (S.data.settings || {}).chat_cmd !== false
-    ? btn("Przejdź do CMD", () => chatToCmd(), "ghost sm", "terminal", { title: "Ta sama rozmowa w oknie konsoli — Claude pamięta wszystko" }) : null;
+  const cmdBtn = (S.data.settings || {}).chat_cmd !== false && mode === "chat"  // z CMD w panelu niepotrzebny
+    ? btn("Przejdź do CMD", () => chatToCmd(), "ghost sm", "terminal", { title: "Ta sama rozmowa w osobnym oknie konsoli — Claude pamięta wszystko" }) : null;
+  const viewSeg = h("div", { class: "seg sm chat-views", role: "group", "aria-label": "Wygląd rozmowy" },
+    Object.entries(CHAT_VIEW_SHORT).map(([m, label]) => h("button", { type: "button", class: m === mode ? "on" : "",
+      title: `${CHAT_VIEWS[m]} (na stałe: Ustawienia → Claude)`, "aria-pressed": String(m === mode), onclick: () => setChatView(m) }, label)));
   const compose = h("div", { class: "chat-compose" }, h("div", { class: "chat-box" }, input, sendBtn), h("div", { class: "chat-foot" }, status, h("div", { class: "row" }, notesLbl, stopBtn)));
   const term = mode !== "chat" ? termPane(s, sid, kind) : null;
   if (mode === "console") term.bar.append(notesLbl, stopBtn);  // bez okna czatu te przełączniki są na pasku CMD
@@ -136,6 +148,7 @@ function viewChat(r) {
     iconBtn("back", "Wróć do przedmiotu", () => go(`#przedmiot/${sid}/${kind}`)),
     h("div", { class: "badge", style: { background: s.color } }, s.name.charAt(0).toUpperCase()),
     h("div", { class: "grow chat-title" }, h("b", {}, `${s.name} · ${kindName(sid, kind)}`), titleEl),
+    viewSeg,
     btn("Zrób lekcję", chatLesson, "sm", "sparkles", { title: "Wysyła do Claude sam skill lekcji (Ustawienia → Claude), z tym, co wpisałeś w polu wiadomości" }),
     btn("Notatki", () => notesDialog(sid, kind), "ghost sm", "pin", { title: "Twoje notatki dla Claude (KONTEKST.md)" }),
     cmdBtn,
@@ -349,7 +362,10 @@ async function startTerm(cid) {
     }
     sending = false;
   };
-  term.onData((d) => { pending += d; flush(); });
+  // Odtwarzany zapis ekranu zawiera zapytania programu do terminala (np. „jaki to terminal?”). xterm odpowiada na nie
+  // przez onData — te odpowiedzi dostał już program przy pierwszym wyświetleniu, więc przy odtwarzaniu nie idą do CMD.
+  let replaying = false;
+  term.onData((d) => { if (replaying) return; pending += d; flush(); });
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown" || !e.ctrlKey) return true;
     const k = e.key.toLowerCase();
@@ -368,7 +384,7 @@ async function startTerm(cid) {
   T.es = es;
   es.onmessage = (e) => {
     let ev; try { ev = JSON.parse(e.data); } catch { return; }
-    if (ev.type === "replay") { term.reset(); term.write(ev.data); setTermPhase(T, ev.phase); }
+    if (ev.type === "replay") { term.reset(); replaying = true; term.write(ev.data, () => { replaying = false; }); setTermPhase(T, ev.phase); }
     else if (ev.type === "out") term.write(ev.data);
     else if (ev.type === "phase") setTermPhase(T, ev.phase);
   };

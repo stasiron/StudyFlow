@@ -3,6 +3,13 @@
 Wszystkie istotne zmiany w StudyFlow. Najnowsze na górze. Opis każdego wydania na GitHubie powstaje z sekcji
 „Co nowego w X.Y.Z” w tym pliku (`.github/workflows/release.yml`).
 
+## Co nowego w 0.8.1
+
+- **Przełącznik wyglądu w nagłówku rozmowy:** *Czat* · *Czat + CMD* · *CMD*. Jednym kliknięciem, bez wchodzenia
+  do ustawień; wybór zostaje zapamiętany (to samo co *Ustawienia → Claude → Wygląd rozmowy z Claude*).
+- W widokach z CMD nie ma już przycisku **Przejdź do CMD** (otwierał osobne okno konsoli) — CMD jest w panelu.
+- Poprawka: po powrocie do rozmowy CMD nie wpisuje już do Claude śmieciowych znaków (np. `^[[?1;2c`).
+
 ## Co nowego w 0.8.0
 
 - **Rozmowa z Claude w prawdziwym CMD:** w *Ustawienia → Claude → Wygląd rozmowy z Claude* wybierzesz:
