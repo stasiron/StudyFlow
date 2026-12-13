@@ -1,6 +1,6 @@
 # Podręcznik StudyFlow
 
-Pełny opis funkcji. Szybki start i przegląd są w [README](../README.md).
+Pełny opis funkcji. Szybki start i przegląd są w [README](../README.pl.md).
 
 **Spis treści**
 
