@@ -4,6 +4,7 @@
 let S = null;            // stan z serwera
 let ENGINE = null;       // status rozpoznawania mowy
 let CLAUDE = null;       // status Claude Code
+let AI = null;           // Ustawienia → AI: dostawca projektu (Claude/Gemini), stan agy, modele Gemini
 const classCache = {};   // dane zajęć (lekcje, daty) dla widoku przedmiotu
 let rendered = { key: null, sig: null };
 let anchorHold = 0;
@@ -25,6 +26,11 @@ const STATUS = {
   done: ["tekst gotowy", "ok", "check"], error: ["błąd", "bad", "alert"],
 };
 const JOB_KIND = { transcribe: ["Transkrypcja", "mic"], lesson: ["Claude robi lekcje", "sparkles"], engine: ["Instalacja", "cpu"], download: ["Pobieranie modelu", "inbox"] };
+// Dostawca AI projektu (ai.py): „Claude” albo „Gemini” w napisach; przy Claude teksty jak dotąd
+const isGemini = () => ((S.data && S.data.settings) || {}).ai_provider === "gemini";
+const aiName = () => (isGemini() ? "Gemini" : "Claude");
+const aiQuota = () => (isGemini() ? "Korzysta z limitu Twojego konta Google (Antigravity CLI)." : "Korzysta z limitu Twojej subskrypcji Claude.");
+const jobLabel = (j) => (j.kind === "lesson" && (j.meta || {}).provider === "gemini" ? ["Gemini robi lekcje", "sparkles"] : JOB_KIND[j.kind] || ["Zadanie", "info"]);
 
 // ---------------------------------------------------------------- ikony
 const ICONS = {
@@ -509,7 +515,7 @@ function viewSubject(r) {
   page.append(h("div", { class: "row between", style: "margin-bottom:22px" },
     formsBar(s, kind),
     h("div", { class: "row" },
-      btn("Rozmowa z Claude", () => go(`#rozmowa/${s.id}/${kind}`), "", "chat", { title: "Rozmowa z Claude o tych zajęciach — zna nagrania i materiały" }),
+      btn(`Rozmowa z ${aiName()}`, () => go(`#rozmowa/${s.id}/${kind}`), "", "chat", { title: isGemini() ? "Gemini w CMD w folderze tych zajęć — zna nagrania i materiały" : "Rozmowa z Claude o tych zajęciach — zna nagrania i materiały" }),
       btn(fresh ? `Zrób lekcje (${fresh} nowe)` : "Zrób lekcje", () => lessonDialog(s.id, kind), "primary", "sparkles"))));
 
   const key = s.id + "/" + kind;
@@ -539,7 +545,7 @@ function completeButton(s, kind, day) {
     { title: "Wszystko z tych zajęć (nagranie, materiały) jest już w StudyFlow — zrób z tego lekcję automatycznie" });
   const wrap = (...k) => h("span", { class: "mark-state" }, ...k);
   if (m.state === "waiting") return wrap(h("span", { class: "pill acc", title: "Lekcja ruszy sama, gdy nagranie z tych zajęć zamieni się w tekst" }, icon("clock"), "Komplet · czeka na transkrypcję"), iconBtn("x", "Cofnij „Komplet”", undo));
-  if (m.state === "running") return wrap(h("span", { class: "pill acc" }, icon("loader", "spin"), "Claude robi lekcję…"));
+  if (m.state === "running") return wrap(h("span", { class: "pill acc" }, icon("loader", "spin"), `${aiName()} robi lekcję…`));
   if (m.state === "done") return wrap(h("span", { class: "pill ok" }, icon("check"), "Komplet · lekcja gotowa"),
     m.lesson ? btn("Otwórz", () => go(readerHref(m.lesson)), "soft sm", "sparkles") : null);
   if (m.state === "off") return wrap(h("span", { class: "pill ok", title: "Auto-lekcje są wyłączone w Ustawieniach → Automatyzacja" }, icon("check"), "Komplet"),
@@ -558,18 +564,18 @@ async function completeDialog(sid, kind, day) {
   const pending = recs.some((r) => ["ready", "queued", "transcribing"].includes(r.status));
   modal(h("h2", {}, `Komplet: ${subjName(sid)} · ${kindName(sid, kind)}, ${dayLabel(day)}`),
     h("p", { class: "lead" }, auto
-      ? "Wszystko z tych zajęć jest już w StudyFlow? Claude zrobi z tego lekcję w tle, a gdy skończy, dostaniesz powiadomienie w rogu ekranu."
+      ? `Wszystko z tych zajęć jest już w StudyFlow? ${aiName()} zrobi z tego lekcję w tle, a gdy skończy, dostaniesz powiadomienie w rogu ekranu.`
       : "Oznaczysz zajęcia jako kompletne. Auto-lekcje są wyłączone (Ustawienia → Automatyzacja), więc lekcję zrobisz sam przyciskiem."),
     h("div", { class: "card stack small", style: "gap:8px;margin-bottom:14px" },
       recs.length ? recs.map((r) => li("mic", `Nagranie ${fmtTime(r.start)}${r.duration ? " · " + fmtDur(r.duration) : ""}`, statusPill(r))) : li("mic", "Brak nagrania z tego dnia", null),
       mats.length ? mats.map((m) => li(MAT_TYPE[m.type] || "doc", m.name, null)) : li("doc", "Brak materiałów przypisanych do tych zajęć", null)),
     pending && auto ? h("p", { class: "small muted" }, icon("clock"), " Nagranie nie ma jeszcze tekstu — lekcja ruszy sama po transkrypcji.") : [],
-    !recs.length && !mats.length ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, "Nie ma tu jeszcze niczego, z czego Claude mógłby zrobić lekcję.")) : [],
+    !recs.length && !mats.length ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, `Nie ma tu jeszcze niczego, z czego ${aiName()} mógłby zrobić lekcję.`)) : [],
     acts(btn("Anuluj", closeModal, "ghost"), btn(auto ? "Komplet — zrób lekcję" : "Oznacz jako komplet", async () => {
       const r = await api(`/api/class/${sid}/${kind}/complete`, "POST", { date: day });
       closeModal();
       const st = r.mark && r.mark.state;
-      toast(st === "running" ? "Claude robi lekcję w tle — powiadomię Cię, gdy będzie gotowa." : st === "waiting" ? "Lekcja ruszy po transkrypcji nagrania." : st === "error" ? (r.mark.error || "Nie udało się") : "Zapisano", 7000);
+      toast(st === "running" ? `${aiName()} robi lekcję w tle — powiadomię Cię, gdy będzie gotowa.` : st === "waiting" ? "Lekcja ruszy po transkrypcji nagrania." : st === "error" ? (r.mark.error || "Nie udało się") : "Zapisano", 7000);
       refresh();
     }, "primary", "check", { disabled: !recs.length && !mats.length ? true : null })));
 }
@@ -614,7 +620,7 @@ function classCols(s, kind, d) {
       lessons.length || course ? h("div", { class: "row", style: "justify-content:flex-end;margin-top:6px" },
         btn("Usuń wszystkie lekcje", () => deleteAllLessons(s, kind, lessons.length, !!course), "ghost sm danger", "trash")) : null,
       course && !other.length ? null : sec(course ? "Inne lekcje" : "Lekcje", other.length ? String(other.length) : null),
-      course && !other.length ? null : h("div", { class: "card flush" }, other.length ? other.map((l) => lessonRow(l, false)) : emptyBox("sparkles", `Kliknij „Zrób lekcję”: Claude uruchomi skill ${lessonCmd()} w folderze tych zajęć.`)),
+      course && !other.length ? null : h("div", { class: "card flush" }, other.length ? other.map((l) => lessonRow(l, false)) : emptyBox("sparkles", `Kliknij „Zrób lekcję”: ${aiName()} uruchomi skill ${lessonCmd()} w folderze tych zajęć.`)),
       d.refs.length ? [sec("Ściągi i słowniczek"), h("div", { class: "card flush" }, d.refs.map((l) => lessonRow(l, true)))] : null,
       sec("Terminy", h("a", { href: "#", onclick: (e) => { e.preventDefault(); planDialog({ type: "kolokwium", subject: s.id }); } }, "+ Dodaj")),
       eventsCard(evs, "Brak terminów."),
@@ -717,7 +723,7 @@ function materialsSection(s, kind, d) {
     h("div", { class: "meta" }, h("div", { class: "nm" }, dir ? `Dodaj do „${dir.split("/").pop()}”` : "Dodaj materiały"),
       h("div", { class: "small muted" }, !empty ? "albo przeciągnij pliki tutaj"
         : dir ? "Folder jest pusty — przeciągnij tu pliki z dysku albo kafelki materiałów."
-          : "Slajdy, PDF-y, zdjęcia tablicy, notatki — przeciągnij tutaj. Claude użyje ich przy lekcjach.")));
+          : `Slajdy, PDF-y, zdjęcia tablicy, notatki — przeciągnij tutaj. ${aiName()} użyje ich przy lekcjach.`)));
   const newFolder = h("div", { class: "mat add folder-new", tabindex: 0, title: "Nowy folder, np. „Wejściówki” albo „Protokoły”",
     onclick: () => folderDialog(s, kind, dir), onkeydown: (e) => e.key === "Enter" && folderDialog(s, kind, dir) },
     h("div", { class: "thumb" }, icon("folder")),
@@ -1085,9 +1091,11 @@ function viewSettings(r) {
   page.append(section("cpu", ["Rozpoznawanie mowy", helpBtn("whisper")], "Zamienia nagrania na tekst — na Twoim komputerze, nic nie jest wysyłane do internetu.", engineCard()));
   page.append(section("users", ["Kto mówi", h("button", { class: "help-btn", type: "button", title: "Jak to zrobić? (krok po kroku)",
     onclick: () => helpDialog("whisper", "diarize") }, "?")], "Oddziela wypowiedzi prowadzącego od pytań i komentarzy studentów.", speakersCard()));
-  page.append(section("sparkles", ["Claude", helpBtn("claude")], "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", claudeCard()));
+  page.append(isGemini()
+    ? section("sparkles", ["AI: Gemini", helpBtn("gemini")], "Tworzy lekcje i rozmawia z Tobą w CMD w oknie rozmowy. Korzysta z Twojego konta Google (Antigravity CLI).", aiCard())
+    : section("sparkles", ["Claude", helpBtn("claude")], "Tworzy lekcje i rozmawia z Tobą o materiale. Korzysta z Twojego konta Claude.", aiCard()));
   page.append(section("sparkles", ["Automatyzacja", helpBtn("auto")], "Lekcje, które robią się same, i powiadomienia w rogu ekranu — także gdy pracujesz w innym programie.", automationCard()));
-  page.append(section("phone", "Telefon i Tailnet", "Co ma się samo włączać przy otwarciu tego projektu. Domyślnie nic — samo otwarcie aplikacji nie zużywa tokenów Claude.", remoteCard()));
+  page.append(section("phone", "Telefon i Tailnet", `Co ma się samo włączać przy otwarciu tego projektu. Domyślnie nic — samo otwarcie aplikacji nie zużywa tokenów ${aiName()}.`, remoteCard()));
 
   page.append(section("calendar", "Semestr", "Na koniec semestru zmienia się plan: część przedmiotów przechodzi dalej, reszta trafia do archiwum.", semesterSettingsCard()));
 
@@ -1164,7 +1172,7 @@ function automationCard() {
   const st = S.data.settings;
   const f = h("form", { class: "form", "data-autosave": "", onsubmit: (e) => e.preventDefault() },
     h("div", { class: "wide" }, toggle("auto_lessons", st.auto_lessons !== false, "Auto-lekcje po „Komplet”",
-      "Gdy przy zajęciach klikniesz „Komplet” (nagranie i materiały są już dodane), Claude sam zrobi z nich lekcję. Korzysta z limitu Twojej subskrypcji Claude.")),
+      `Gdy przy zajęciach klikniesz „Komplet” (nagranie i materiały są już dodane), ${aiName()} sam zrobi z nich lekcję. ${aiQuota()}`)),
     h("div", { class: "wide" }, toggle("notifications", st.notifications !== false, "Powiadomienia Windows",
       "„Lekcja gotowa”, „Transkrypcja gotowa” w prawym dolnym rogu ekranu, gdy StudyFlow nie jest na wierzchu. Klik otwiera lekcję.")),
     h("div", { class: "wide" }, toggle("keep_in_tray", st.keep_in_tray !== false, "Po zamknięciu okna działaj w tle",
@@ -1184,7 +1192,7 @@ function historyCard() {
     for (const j of list) if (j.status === "done" && j.timings && j.timings.took) { const k = j.kind; sums[k] = sums[k] || { n: 0, s: 0 }; sums[k].n++; sums[k].s += j.timings.took; }
     const avg = Object.entries(sums).map(([k, v]) => h("span", { class: "pill" }, `${(JOB_KIND[k] || [k])[0]}: śr. ${fmtSecs(v.s / v.n)}`));
     const rows = list.slice(0, 40).map((j) => {
-      const [label, ic] = JOB_KIND[j.kind] || ["Zadanie", "info"];
+      const [label, ic] = jobLabel(j);
       const t = j.timings || {};
       return h("div", { class: "rec", style: "cursor:pointer", onclick: () => jobDialog(j.id) },
         icon(j.status === "error" ? "alert" : j.status === "cancelled" ? "x" : ic),
@@ -1345,6 +1353,45 @@ function speakersCard() {
     tok,
     h("div", { style: "margin-top:12px" }, btn("Pobierz", () => api("/api/engine/download", "POST", { model: st.model, diarize: true }).then(() => { toast("Pobieram — postęp po lewej", 5000); refresh(); }), "primary sm", "inbox", { disabled: !S.config.hf_token_set })));
 }
+// Ustawienia → AI: Claude albo Gemini w tym projekcie + przełączanie (ai.convert porządkuje pliki)
+function aiCard() {
+  const gem = isGemini();
+  const conv = h("div", { class: "row" }, h("span", { class: "grow small muted" },
+    `Projekt używa: ${aiName()}. Przy zmianie lekcje, plan kursu, notatki i materiały zostają — zmieniają się tylko pliki zależne od AI.`),
+    btn(`Przełącz na ${gem ? "Claude" : "Gemini"}…`, () => convertAi(gem ? "claude" : "gemini"), "ghost sm", "refresh"));
+  const card = gem ? geminiCard() : claudeCard();
+  card.append(conv);
+  return card;
+}
+function geminiCard() {
+  if (!AI) return h("div", { class: "card stack" }, statusRow(true, "Sprawdzam…", null, "loader"));
+  const recheck = btn("Sprawdź ponownie", async (e) => { e.currentTarget.disabled = true; AI = await api("/api/status/ai?refresh=true"); render(true); }, "ghost sm", "refresh");
+  const g = AI.gemini || {};
+  if (!g.installed) return h("div", { class: "card stack" }, statusRow(false, "Nie znaleziono Antigravity CLI", "Zainstaluj go i zaloguj się kontem Google — polecenie agy."),
+    h("div", { class: "row" }, btn("Jak włączyć — krok po kroku", () => helpDialog("gemini"), "primary sm", "info"), recheck));
+  const st = S.data.settings;
+  const opts = { "": "domyślny (jak w agy)" };
+  for (const m of AI.models || []) opts[m.id] = m.name;
+  if (st.gemini_model && !opts[st.gemini_model]) opts[st.gemini_model] = st.gemini_model;
+  const model = field("Model Gemini", sel("gemini_model", opts, st.gemini_model || "",
+    { onchange: async (e) => { await api("/api/settings", "POST", { gemini_model: e.target.value }); toast("Zapisano"); refresh(); } }), "wide",
+    "Do lekcji i do rozmowy w CMD. Wyższy poziom (High, XHigh) — lepsze lekcje, ale wolniej i większe zużycie limitu.");
+  return h("div", { class: "card stack" }, statusRow(true, "Połączono", `Antigravity CLI ${g.version || ""}`.trim()),
+    h("div", { class: "row" }, recheck), h("div", { class: "form" }, model),
+    h("div", { class: "note" }, icon("info"), h("div", {}, "Rozmowa z Gemini działa w CMD w oknie rozmowy (bez dymków). Rozmowy z telefonu (Remote Control) są tylko w projektach z Claude.")),
+    claudePromptsForm());
+}
+async function convertAi(to) {
+  const name = to === "gemini" ? "Gemini" : "Claude";
+  const what = to === "gemini"
+    ? "StudyFlow zapisze zasady dla Gemini (.agents/rules/studyflow.md) w folderach zajęć. Lekcje, plan kursu, notatki, materiały i nagrania zostają bez zmian. Dotychczasowe rozmowy z Claude zostaną na liście tylko do odczytu. Rozmowy z telefonu (Remote Control) przestaną działać."
+    : "StudyFlow usunie zasady dla Gemini z folderów zajęć (tylko pliki, które sam zapisał). Lekcje, plan kursu, notatki, materiały i nagrania zostają bez zmian. Rozmowy z Gemini zostaną na liście tylko do odczytu.";
+  if (!(await ask(`Przełączyć projekt na ${name}?`, what, "Przełącz"))) return;
+  let r; try { r = await api("/api/ai/convert", "POST", { to }); } catch { return; }
+  toast(`Projekt używa teraz ${name}. Dodano plików: ${r.added}, usunięto: ${r.removed}.` + (r.warnings.length ? " " + r.warnings.join(" ") : ""), 10000);
+  try { AI = await api("/api/status/ai?refresh=true"); } catch { /* później */ }
+  refresh();
+}
 function claudeCard() {
   if (!CLAUDE) return h("div", { class: "card" }, statusRow(true, "Sprawdzam…", null, "loader"));
   const recheck = btn("Sprawdź ponownie", async (e) => { e.currentTarget.disabled = true; CLAUDE = await api("/api/status/claude?refresh=true"); render(true); }, "ghost sm", "refresh");
@@ -1357,30 +1404,33 @@ function claudeCard() {
 // wygląd; język nauki) — każde do wyłączenia. Prompty bazowe są opcjonalne.
 function claudePromptsForm() {
   const st = S.data.settings;
+  const gem = isGemini();  // Gemini: bez wyglądu rozmowy i „Przejdź do CMD” (rozmowa to sam CMD)
   const info = (CLAUDE && CLAUDE.info) || {};
   const pre = (text) => h("pre", { class: "small", style: "white-space:pre-wrap;margin:6px 0 0" }, text || "");
   const f = h("form", { class: "form", "data-autosave": "", onsubmit: (e) => e.preventDefault() },
     h("div", { class: "wide" }, toggle("claude_site_info", st.claude_site_info !== false, "Dołączaj dane StudyFlow",
       "Gdzie zapisywać lekcje, żeby były w panelu i na stronie nauki, i jak mają wyglądać. Dołączane do lekcji i rozmowy (bez nich lekcja może nie pojawić się w panelu).")),
-    info.site ? h("details", { class: "adv wide" }, h("summary", {}, "Pokaż, co dokładnie dostaje Claude"), pre(info.site)) : null,
+    gem && AI && AI.rules ? h("details", { class: "adv wide" }, h("summary", {}, "Pokaż zasady dla Gemini (.agents/rules/studyflow.md w folderze zajęć)"), pre(AI.rules))
+      : info.site ? h("details", { class: "adv wide" }, h("summary", {}, "Pokaż, co dokładnie dostaje Claude"), pre(info.site)) : null,
     h("div", { class: "wide" }, toggle("claude_lang_info", st.claude_lang_info !== false, "Dołączaj język nauki",
       info.lang ? `Teraz: ${info.lang} Przedmiot z własnym ustawieniem języka podaje swoje.` : "Język nauki i terminologia z ustawień Język.")),
-    field("Wygląd rozmowy z Claude", sel("chat_view", CHAT_VIEWS, CHAT_VIEWS[st.chat_view] ? st.chat_view : "chat",
+    gem ? null : field("Wygląd rozmowy z Claude", sel("chat_view", CHAT_VIEWS, CHAT_VIEWS[st.chat_view] ? st.chat_view : "chat",
       { onchange: async (e) => { await api("/api/settings", "POST", { chat_view: e.target.value }); toast("Zapisano"); refresh(); } }), "wide",
       "Okno czatu — dymki jak dotąd. Obok siebie — po lewej czat, po prawej prawdziwy CMD z Claude Code w folderze zajęć (ta sama rozmowa): piszesz w nim jak w zwykłym CMD, a wynik widać też w czacie; wiadomość z czatu trafia do tego samego Claude. Po /exit zostaje zwykły CMD. Sam CMD — tylko to czarne okno."),
-    h("div", { class: "wide" }, toggle("chat_cmd", st.chat_cmd !== false, "Przycisk „Przejdź do CMD” w rozmowie",
+    gem ? null : h("div", { class: "wide" }, toggle("chat_cmd", st.chat_cmd !== false, "Przycisk „Przejdź do CMD” w rozmowie",
       "Przenosi bieżącą rozmowę do okna konsoli (claude w folderze zajęć) — ta sama rozmowa, Claude pamięta wszystko. Wrócić do okna rozmowy możesz zawsze.")),
     field("Skill do robienia lekcji", h("input", { name: "lesson_command", value: st.lesson_command || "/teach", placeholder: "/teach" }), "wide",
-      "„Zrób lekcję” uruchamia Claude w folderze zajęć z samym tym poleceniem (i tym, co dopiszesz: feedback, życzenia). Ten sam skill wywołuje przycisk „Zrób lekcję” w rozmowie."),
+      gem ? "„Zrób lekcję” uruchamia Gemini (agy) w folderze zajęć z tym poleceniem (i tym, co dopiszesz: feedback, życzenia). Skill musi być w ~/.gemini/config/skills."
+        : "„Zrób lekcję” uruchamia Claude w folderze zajęć z samym tym poleceniem (i tym, co dopiszesz: feedback, życzenia). Ten sam skill wywołuje przycisk „Zrób lekcję” w rozmowie."),
     field("Prompt bazowy do lekcji (opcjonalnie)", h("textarea", { name: "lesson_base_prompt", rows: 3, placeholder: "puste = bez promptu, tylko skill" }, st.lesson_base_prompt || ""), "wide",
-      "Dodawany do instrukcji systemowych Claude przy każdej lekcji robionej w tle."),
+      gem ? "Dopisywany do polecenia przy każdej lekcji robionej w tle." : "Dodawany do instrukcji systemowych Claude przy każdej lekcji robionej w tle."),
     field("Prompt bazowy do rozmowy (opcjonalnie)", h("textarea", { name: "chat_base_prompt", rows: 3, placeholder: "puste = zwykły Claude, bez promptu" }, st.chat_base_prompt || ""), "wide",
-      "Dodawany do instrukcji systemowych w rozmowach w aplikacji. Zmiana działa od nowej rozmowy albo po 15 min przerwy."));
+      gem ? "Dopisywany do zasad Gemini w folderze zajęć — działa od następnego uruchomienia Gemini w CMD." : "Dodawany do instrukcji systemowych w rozmowach w aplikacji. Zmiana działa od nowej rozmowy albo po 15 min przerwy."));
   for (const name of ["lesson_command", "lesson_base_prompt", "chat_base_prompt"]) {
     f[name].addEventListener("change", async () => { await api("/api/settings", "POST", { [name]: f[name].value }); toast("Zapisano"); refresh(); });
   }
   for (const name of ["claude_site_info", "claude_lang_info", "chat_cmd"]) {
-    f[name].addEventListener("change", async () => { await api("/api/settings", "POST", { [name]: f[name].checked }); toast("Zapisano"); refresh(); });
+    if (f[name]) f[name].addEventListener("change", async () => { await api("/api/settings", "POST", { [name]: f[name].checked }); toast("Zapisano"); refresh(); });
   }
   return f;
 }
@@ -1423,6 +1473,17 @@ const HELP = {
         ext("https://huggingface.co/pyannote/speaker-diarization-community-1", "modelu pyannote"), ", utwórz token typu „Read” w ", ext("https://huggingface.co/settings/tokens", "ustawieniach konta"), ", wklej go, kliknij ", kbd("Zapisz token"), " i ", kbd("Pobierz"), "."], img: "whisper-5.png" },
     ],
     note: "Coś nie działa? Szczegóły i rozwiązania problemów: docs\\MODELE_WHISPER.md w folderze StudyFlow. Log aplikacji: %LOCALAPPDATA%\\StudyFlow\\studyflow.log.",
+  }),
+  gemini: () => ({
+    title: "Jak włączyć Gemini",
+    intro: "Gemini robi z transkrypcji lekcje, ściągi i quizy oraz rozmawia z Tobą w CMD w oknie rozmowy. StudyFlow korzysta z Antigravity CLI (polecenie agy) zalogowanego Twoim kontem Google.",
+    steps: [
+      { t: ["Zainstaluj Antigravity CLI według instrukcji na ", ext("https://antigravity.google", "antigravity.google"), ". Sprawdź instalację w PowerShell — powinien pojawić się numer wersji:"], code: "agy --version" },
+      { t: ["Uruchom raz ", kbd("agy"), " w PowerShell. Zaloguj się kontem Google i przejdź ekrany powitalne (kolory, regulamin i zgody — to Twoje decyzje). Potem wpisz ", kbd("/exit"), "."], code: "agy" },
+      { t: ["Skopiuj skill lekcji z Claude do Gemini (jeśli używasz /teach):"], code: 'Copy-Item -Recurse "$env:USERPROFILE\\.claude\\skills\\teach" "$env:USERPROFILE\\.gemini\\config\\skills\\"' },
+      { t: ["W StudyFlow: ", kbd("Ustawienia → Claude → Przełącz na Gemini…"), ". Potem wybierz model w ", kbd("Ustawienia → AI"), "."] },
+    ],
+    note: "Gemini pracuje (i zużywa limit konta) tylko wtedy, gdy klikniesz „Zrób lekcje” albo piszesz w CMD rozmowy — samo otwarcie StudyFlow nic nie zużywa.",
   }),
   claude: () => ({
     title: "Jak włączyć Claude",
@@ -1554,14 +1615,14 @@ function nextLessonDialog(sid, kind, course, l) {
   const prev = course.lessons[course.lessons.indexOf(l) - 1];
   const f = h("form", { class: "stack", onsubmit: async (e) => { e.preventDefault();
     await api("/api/claude/lesson", "POST", { subject: sid, kind, next: l.n, feedback: f.feedback.value, extra: f.extra.value });
-    closeModal(); toast(`Claude przygotowuje lekcję ${l.n} — postęp widać po lewej.`, 6000); refresh(); } },
+    closeModal(); toast(`${aiName()} przygotowuje lekcję ${l.n} — postęp widać po lewej.`, 6000); refresh(); } },
     prev ? field(`Jak poszła lekcja ${prev.n} („${prev.title}”)?`,
       h("textarea", { name: "feedback", rows: 4, placeholder: "np. quiz 4/5, pomyliłem znaki przy hamowaniu; podpunkt c) dopiero z podpowiedzią; wektory już rozumiem" }),
       "", "Trafi do skilla razem z życzeniami.") : h("input", { type: "hidden", name: "feedback", value: "" }),
     field("Dodatkowe życzenia (opcjonalnie)", h("textarea", { name: "extra", rows: 2, placeholder: "np. więcej zadań obliczeniowych, krócej" })),
     acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, icon("sparkles"), `Zrób lekcję ${l.n}`)));
   modal(h("h2", {}, `Lekcja ${l.n} · ${l.title}`),
-    h("p", { class: "lead" }, (l.goal ? l.goal + " " : "") + `Claude uruchomi skill ${lessonCmd()} z Twoim feedbackiem i życzeniami. Korzysta z limitu Twojej subskrypcji Claude.`), f);
+    h("p", { class: "lead" }, (l.goal ? l.goal + " " : "") + `${aiName()} uruchomi skill ${lessonCmd()} z Twoim feedbackiem i życzeniami. ${aiQuota()}`), f);
 }
 function lessonDialog(sid, kind) {
   const recs = S.data.recordings.filter((r) => r.subject === sid && r.kind === kind && r.transcript).sort((a, b) => (b.start || "").localeCompare(a.start || ""));
@@ -1572,7 +1633,7 @@ function lessonDialog(sid, kind) {
     const transcripts = [...f.querySelectorAll("input[name=t]:checked")].map((x) => x.value);
     if (!transcripts.length && !mats.length) { toast("Zaznacz co najmniej jedno nagranie"); return; }
     await api("/api/claude/lesson", "POST", { subject: sid, kind, transcripts, materials_only: !transcripts.length, extra: f.extra.value });
-    closeModal(); toast("Claude przygotowuje lekcje — postęp widać po lewej.", 6000); refresh(); } },
+    closeModal(); toast(`${aiName()} przygotowuje lekcje — postęp widać po lewej.`, 6000); refresh(); } },
     h("div", { class: "checks" }, recs.map((r) => h("label", {}, h("input", { type: "checkbox", name: "t", value: r.transcript, checked: !r.lessons_made }),
       h("span", { class: "grow" }, `${cap(plDate(r.start))}, ${fmtTime(r.start)}`, h("span", { class: "muted small" }, " · " + fmtDur(r.duration))),
       r.lessons_made ? h("span", { class: "pill ok" }, icon("check"), "lekcje są") : h("span", { class: "pill acc" }, "nowe")))),
@@ -1581,7 +1642,7 @@ function lessonDialog(sid, kind) {
     field("Dodatkowe życzenia (opcjonalnie)", h("textarea", { name: "extra", placeholder: "np. skup się na zadaniach obliczeniowych; za tydzień kolokwium z tego działu" })),
     acts(btn("Anuluj", closeModal, "ghost"), h("button", { class: "btn primary" }, icon("sparkles"), "Zrób lekcję")));
   modal(h("h2", {}, `Lekcja · ${subjName(sid)}${kind !== DEFAULT_FORM ? ", " + kindName(sid, kind).toLowerCase() : ""}`),
-    h("p", { class: "lead" }, `Claude uruchomi w folderze tych zajęć skill ${lessonCmd()}. Twoje życzenia trafią do skilla jako jego argument. Skill, dołączane dane (gdzie zapisać lekcję, wygląd, język) i opcjonalny prompt bazowy ustawisz w Ustawienia → Claude. Korzysta z limitu Twojej subskrypcji Claude.`), f);
+    h("p", { class: "lead" }, `${aiName()} uruchomi w folderze tych zajęć skill ${lessonCmd()}. Twoje życzenia trafią do skilla jako jego argument. Skill, dołączane dane (gdzie zapisać lekcję, wygląd, język) i opcjonalny prompt bazowy ustawisz w ${isGemini() ? "Ustawienia → AI" : "Ustawienia → Claude"}. ${aiQuota()}`), f);
 }
 // ---------------------------------------------------------------- telefon: Remote Control i Tailnet
 const AUTOSTART = { "": "nic — uruchamiam ręcznie", chat: "rozmowę z Claude (z Remote Control)", server: "Remote Control — nowe rozmowy z telefonu" };
@@ -1589,27 +1650,29 @@ const copyText = (text) => navigator.clipboard.writeText(text).then(() => toast(
 function remoteCard() {
   const st = S.data.settings;
   const save = (d) => api("/api/settings", "POST", d).then(() => { toast("Zapisano"); refresh(); });
+  const gem = isGemini();  // rozmowy z telefonu (Remote Control) i panel „Obudź” — tylko z Claude
   const f = h("form", { class: "form", "data-autosave": "", onsubmit: (e) => e.preventDefault() },
-    field("Przy otwarciu projektu uruchom", sel("autostart_chat", AUTOSTART, st.autostart_chat || "", { onchange: (e) => save({ autostart_chat: e.target.value }) }), "wide",
+    gem ? h("div", { class: "note wide" }, icon("info"), h("div", {}, "Ten projekt używa Gemini — rozmowy z telefonu (Remote Control) i panel sterowania działają tylko z Claude. Strona nauki w Tailnet działa normalnie.")) : null,
+    gem ? null : field("Przy otwarciu projektu uruchom", sel("autostart_chat", AUTOSTART, st.autostart_chat || "", { onchange: (e) => save({ autostart_chat: e.target.value }) }), "wide",
       "Otwiera okno konsoli z Claude w folderze nauki, widoczne też w aplikacji Claude na telefonie (Code). Jeśli takie okno już działa, drugie się nie otworzy. Tokeny zużywają dopiero Twoje wiadomości."),
-    h("div", { class: "row wide" },
+    gem ? null : h("div", { class: "row wide" },
       btn("Otwórz rozmowę teraz", () => api("/api/claude/chat", "POST").then((r) => toast(`Otworzyłem rozmowę „${r.name}” — na telefonie: Claude → Code`, 7000)), "sm", "chat"),
       btn("Claude na telefonie…", phoneDialog, "ghost sm", "phone")),
-    h("div", { class: "wide" }, toggle("tailnet_panel", !!st.tailnet_panel, "Panel sterowania w Tailnet",
+    gem ? null : h("div", { class: "wide" }, toggle("tailnet_panel", !!st.tailnet_panel, "Panel sterowania w Tailnet",
       "Strona na telefon z listą przedmiotów i form zajęć: przycisk „Obudź” otwiera na komputerze rozmowę Claude z Remote Control dla wybranego przedmiotu albo zajęć. Tylko dla Ciebie (Twoje konto Tailscale), nie w internecie. Włącza się przy każdym starcie StudyFlow.")),
     h("div", { class: "wide" }, toggle("tailnet_site", !!st.tailnet_site, "Strona nauki w Tailnet",
       "Spis treści, przedmioty, lekcje i materiały otworzysz na telefonie przez Tailscale — tylko na Twoich urządzeniach, nie w internecie. Włącza się przy każdym starcie StudyFlow, działa, dopóki okno jest otwarte.")),
     S.winstart && S.winstart.available ? h("div", { class: "wide" }, toggle("winstart", !!S.winstart.on, "Uruchamiaj StudyFlow po zalogowaniu do Windows",
       "Po włączeniu komputera StudyFlow sam otworzy ten projekt — razem z włączonymi wyżej stronami w Tailnet. Skrót w Autostarcie Windows, bez uprawnień administratora."
       + (S.winstart.project && !S.winstart.on ? ` Teraz uruchamia się inny projekt — włączenie przestawi na ten.` : ""))) : null);
-  f.tailnet_panel.addEventListener("change", (e) => tailnetToggle("panel", e.target.checked));
+  if (f.tailnet_panel) f.tailnet_panel.addEventListener("change", (e) => tailnetToggle("panel", e.target.checked));
   f.tailnet_site.addEventListener("change", (e) => tailnetToggle("site", e.target.checked));
   if (f.winstart) f.winstart.addEventListener("change", async (e) => {
     const r = await api("/api/winstart", "POST", { on: e.target.checked });
     toast(r.on ? "StudyFlow będzie się uruchamiać po zalogowaniu do Windows" : "StudyFlow nie uruchomi się sam po zalogowaniu", 5000);
     refresh();
   });
-  return h("div", { class: "card stack" }, f, tailnetStatus("panel", st.tailnet_panel), tailnetStatus("site", st.tailnet_site));
+  return h("div", { class: "card stack" }, f, gem ? null : tailnetStatus("panel", st.tailnet_panel), tailnetStatus("site", st.tailnet_site));
 }
 function tailnetStatus(which, wanted) {
   const t = (which === "panel" ? S.tailnet_panel : S.tailnet) || {};
@@ -1662,7 +1725,9 @@ function phoneDialog() {
 async function jobDialog(id) {
   const j = await api(`/api/jobs/${id}`);
   const running = ["queued", "running"].includes(j.status);
-  const cost = j.result && j.result.cost_usd ? ` · koszt ok. ${j.result.cost_usd.toFixed(2)} USD z limitu subskrypcji` : "";
+  const tok = j.result && j.result.tokens && j.result.tokens.total;  // Gemini: tokeny zamiast kosztu w USD
+  const cost = j.result && j.result.cost_usd ? ` · koszt ok. ${j.result.cost_usd.toFixed(2)} USD z limitu subskrypcji`
+    : tok ? ` · ${Number(tok).toLocaleString("pl-PL")} tokenów (wejście ${Number(j.result.tokens.input || 0).toLocaleString("pl-PL")}, wyjście ${Number(j.result.tokens.output || 0).toLocaleString("pl-PL")})` : "";
   const t = j.timings || {};
   const when = [j.started ? `start ${fmtTs(j.started)}` : null, t.took != null ? (running ? `trwa ${fmtSecs(t.took)}` : `trwało ${fmtSecs(t.took)}`) : null,
     t.wait >= 5 ? `w kolejce ${fmtSecs(t.wait)}` : null].filter(Boolean).join(" · ");
@@ -1682,7 +1747,7 @@ function renderActivity() {
   const now = Date.now() / 1000;
   const list = S.jobs.filter((j) => ["queued", "running"].includes(j.status) || (j.status === "done" && now - j.finished < 20) || (j.status === "error" && now - j.finished < 900));
   box.replaceChildren(...list.slice(0, 4).map((j) => {
-    const [label, ic] = JOB_KIND[j.kind] || ["Zadanie", "info"];
+    const [label, ic] = jobLabel(j);
     const sub = j.title.includes(": ") ? j.title.split(": ").slice(1).join(": ") : j.title;
     const running = j.status === "running", queued = j.status === "queued";
     const indet = running && j.progress == null;
@@ -1823,7 +1888,7 @@ function parseRoute() {
 }
 function stateSig() {
   return JSON.stringify([S.data, S.today, S.data_dir, S.config, S.tailnet, S.tailnet_panel, S.lan, S.winstart, S.receive.active, S.receive.received, S.jobs.map((j) => j.id + j.status), S.update,
-    ENGINE && [ENGINE.installed, ENGINE.models, ENGINE.diarization_ready, ENGINE.error], CLAUDE && CLAUDE.installed]);
+    ENGINE && [ENGINE.installed, ENGINE.models, ENGINE.diarization_ready, ENGINE.error], CLAUDE && CLAUDE.installed, AI && [AI.provider, AI.gemini && AI.gemini.installed, (AI.models || []).length]]);
 }
 function render(force) {
   if (!S) return;
@@ -1877,6 +1942,7 @@ async function refresh() {
 async function refreshStatus() {
   try { ENGINE = await api("/api/status/engine"); } catch { /* później */ }
   try { CLAUDE = await api("/api/status/claude"); } catch { /* później */ }
+  try { AI = await api("/api/status/ai"); } catch { /* później */ }
   render();
 }
 

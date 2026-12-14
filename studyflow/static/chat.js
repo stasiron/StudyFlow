@@ -101,8 +101,10 @@ function viewChat(r) {
   if (!s || !kindsOf(sid).includes(kind)) return h("div", { class: "page" }, emptyBox("chat", "Nie ma takich zajęć.", btn("Wróć", () => go("#przedmioty"))));
   closeChatStream();
   closeTermView();
-  const mode = CHAT_VIEWS[(S.data.settings || {}).chat_view] ? S.data.settings.chat_view : "chat";
-  Object.assign(CHAT, { id: cid || null, sid, kind, msgs: [], state: "idle", title: "", notes: true, mode });
+  // Gemini (Ustawienia → AI): rozmowa to sam CMD z agy — bez dymków i bez widoku „obok siebie”
+  const gem = isGemini();
+  const mode = gem ? "console" : CHAT_VIEWS[(S.data.settings || {}).chat_view] ? S.data.settings.chat_view : "chat";
+  Object.assign(CHAT, { id: cid || null, sid, kind, msgs: [], state: "idle", title: "", notes: true, mode, readonly: "", termWait: false });
 
   const titleEl = h("span", { class: "chat-t" }, cid ? "…" : "Nowa rozmowa");
   const list = h("div", { class: "chat-inner" });
@@ -115,15 +117,15 @@ function viewChat(r) {
   notesBox.addEventListener("change", () => { CHAT.notes = notesBox.checked; if (CHAT.id) api(`/api/chat/${CHAT.id}/notes`, "POST", { on: CHAT.notes }); });
   const notesLbl = h("label", { class: "chat-notes", title: "Claude dostaje Twoje notatki (KONTEKST.md): termin zaliczenia, zakres, cele. Wysyłane tylko, gdy się zmieniły." },
     notesBox, "Dołącz notatki");
-  const cmdBtn = (S.data.settings || {}).chat_cmd !== false && mode === "chat"  // z CMD w panelu niepotrzebny
+  const cmdBtn = (S.data.settings || {}).chat_cmd !== false && mode === "chat" && !gem  // z CMD w panelu niepotrzebny
     ? btn("Przejdź do CMD", () => chatToCmd(), "ghost sm", "terminal", { title: "Ta sama rozmowa w osobnym oknie konsoli — Claude pamięta wszystko" }) : null;
-  const viewSeg = h("div", { class: "seg sm chat-views", role: "group", "aria-label": "Wygląd rozmowy" },
+  const viewSeg = gem ? null : h("div", { class: "seg sm chat-views", role: "group", "aria-label": "Wygląd rozmowy" },
     Object.entries(CHAT_VIEW_SHORT).map(([m, label]) => h("button", { type: "button", class: m === mode ? "on" : "",
       title: `${CHAT_VIEWS[m]} (na stałe: Ustawienia → Claude)`, "aria-pressed": String(m === mode), onclick: () => setChatView(m) }, label)));
   const compose = h("div", { class: "chat-compose" }, h("div", { class: "chat-box" }, input, sendBtn), h("div", { class: "chat-foot" }, status, h("div", { class: "row" }, notesLbl, stopBtn)));
   const term = mode !== "chat" ? termPane(s, sid, kind) : null;
-  if (mode === "console") term.bar.append(notesLbl, stopBtn);  // bez okna czatu te przełączniki są na pasku CMD
-  CHAT.els = { list, scroll, input, sendBtn, stopBtn, status, titleEl, notesBox, cmdBtn, term };
+  if (mode === "console" && !gem) term.bar.append(notesLbl, stopBtn);  // bez okna czatu te przełączniki są na pasku CMD
+  CHAT.els = { list, scroll, input, sendBtn, stopBtn, status, titleEl, notesBox, cmdBtn, term, compose, body: null, main: null };
 
   const autosize = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; };
   input.addEventListener("input", autosize);
@@ -132,7 +134,7 @@ function viewChat(r) {
 
   const menu = (e) => {
     const items = [
-      ["phone", "Otwórz na telefonie (Remote Control)", "Stara rozmowa w oknie terminala — widoczna też w aplikacji Claude na telefonie.", () => { closeModal(); openTerminal(sid, kind); }],
+      gem ? null : ["phone", "Otwórz na telefonie (Remote Control)", "Stara rozmowa w oknie terminala — widoczna też w aplikacji Claude na telefonie.", () => { closeModal(); openTerminal(sid, kind); }],
       CHAT.id ? ["trash", "Usuń tę rozmowę", "Zniknie z listy (trafi do kosza StudyFlow).", async () => {
         closeModal();
         if (!(await ask("Usunąć rozmowę?", "Rozmowa zniknie z listy. Plik trafi do kosza StudyFlow (.studyflow/kosz/czaty).", "Usuń", true))) return;
@@ -149,7 +151,7 @@ function viewChat(r) {
     h("div", { class: "badge", style: { background: s.color } }, s.name.charAt(0).toUpperCase()),
     h("div", { class: "grow chat-title" }, h("b", {}, `${s.name} · ${kindName(sid, kind)}`), titleEl),
     viewSeg,
-    btn("Zrób lekcję", chatLesson, "sm", "sparkles", { title: "Wysyła do Claude sam skill lekcji (Ustawienia → Claude), z tym, co wpisałeś w polu wiadomości" }),
+    gem ? null : btn("Zrób lekcję", chatLesson, "sm", "sparkles", { title: "Wysyła do Claude sam skill lekcji (Ustawienia → Claude), z tym, co wpisałeś w polu wiadomości" }),
     btn("Notatki", () => notesDialog(sid, kind), "ghost sm", "pin", { title: "Twoje notatki dla Claude (KONTEKST.md)" }),
     cmdBtn,
     btn("Rozmowy", () => chatListDialog(sid, kind), "ghost sm", "chat"),
@@ -157,12 +159,14 @@ function viewChat(r) {
     iconBtn("sliders", "Więcej", menu));
 
   const main = h("div", { class: "chat-main" }, scroll, compose);
-  const page = h("div", { class: "page wide" }, h("div", { class: "chat" }, head,
-    h("div", { class: `chat-body ${mode}` }, mode !== "console" ? main : null, term ? term.root : null)));
+  const body = h("div", { class: `chat-body ${mode}` }, mode !== "console" ? main : null, term ? term.root : null);
+  Object.assign(CHAT.els, { body, main });
+  const page = h("div", { class: "page wide" }, h("div", { class: "chat" }, head, body));
   if (cid) {
     list.append(h("div", { class: "chat-loading" }, icon("loader", "spin"), "Wczytuję rozmowę…"));
     openStream(cid);
-    if (term) startTerm(cid); else api(`/api/chat/${cid}/term/close`, "POST").catch(() => {});
+    // CMD dopiero po stanie rozmowy: rozmowa drugiego dostawcy AI (np. z Claude w projekcie z Gemini) jest tylko do odczytu
+    if (term) CHAT.termWait = true; else api(`/api/chat/${cid}/term/close`, "POST").catch(() => {});
   } else {
     renderEmpty();
     if (term) newTermChat(sid, kind);  // CMD potrzebuje rozmowy (sesji Claude) od razu
@@ -170,6 +174,26 @@ function viewChat(r) {
   updateChatState();
   if (mode !== "console") setTimeout(() => input.focus(), 50);
   return page;
+}
+
+// Rozmowa z innym AI niż teraz używa projekt: same zapisane dymki, bez CMD i bez pisania (chat.py: Chat.read_only)
+function chatReadOnly(provider) {
+  const e = CHAT.els; if (!e || CHAT.readonly) return;
+  const who = provider === "gemini" ? "Gemini" : "Claude";
+  CHAT.readonly = `Ta rozmowa była z ${who} — projekt używa teraz innego AI, więc można ją tylko przeczytać.`;
+  CHAT.termWait = false;
+  if (e.term) { closeTermView(); }
+  const con = e.body && e.body.querySelector(".con"); if (con) con.remove();
+  if (e.body && e.main && !e.main.isConnected) e.body.append(e.main);
+  if (e.body) e.body.className = "chat-body chat";
+  CHAT.roProvider = provider;
+  e.compose.replaceChildren(h("div", { class: "note" }, icon("info"), h("div", {}, CHAT.readonly + " Zacznij nową rozmowę przyciskiem „Nowa”.")));
+}
+
+function chatReadOnlyEmpty() {
+  CHAT.els.list.replaceChildren(h("div", { class: "chat-empty" }, h("p", { class: "muted" }, CHAT.roProvider === "gemini"
+    ? "Rozmowa z Gemini odbywała się w CMD — jej treść jest w Antigravity CLI (agy), nie w StudyFlow."
+    : "Ta rozmowa nie ma zapisanych wiadomości w StudyFlow.")));
 }
 
 function renderEmpty() {
@@ -189,10 +213,12 @@ function openStream(cid) {
     if (CHAT.es !== es) return;
     let ev; try { ev = JSON.parse(e.data); } catch { return; }
     if (ev.type === "snapshot") {
+      if ((ev.chat.provider || "claude") !== (isGemini() ? "gemini" : "claude")) chatReadOnly(ev.chat.provider || "claude");
+      else if (CHAT.termWait) { CHAT.termWait = false; startTerm(cid); }
       CHAT.msgs = ev.chat.messages || []; CHAT.state = ev.chat.state; CHAT.title = ev.chat.title;
       CHAT.notes = ev.chat.notes !== false; CHAT.els.notesBox.checked = CHAT.notes;
       const { list } = CHAT.els; list.replaceChildren();
-      if (!CHAT.msgs.length) renderEmpty(); else for (const m of CHAT.msgs) list.append(msgEl(m));
+      if (!CHAT.msgs.length) { if (!CHAT.readonly) renderEmpty(); else chatReadOnlyEmpty(); } else for (const m of CHAT.msgs) list.append(msgEl(m));
       updateChatState(); scrollChat(true);
     } else if (ev.type === "msg") {
       upsertMsg(ev.msg);
@@ -314,9 +340,10 @@ function loadXterm() {
 function termPane(s, sid, kind) {
   const screen = h("div", { class: "term-screen" });
   const phase = h("span", { class: "term-phase" }, "uruchamiam…");
-  const restart = btn("Uruchom Claude", () => CHAT.id && api(`/api/chat/${CHAT.id}/term/restart`, "POST"), "ghost sm", "refresh",
-    { title: "Claude z tą rozmową od nowa w tym CMD (np. po /exit)" });
-  const bar = h("div", { class: "con-bar" }, icon("terminal"), h("span", { class: "grow con-title" }, `Claude Code — ${s.name} · ${kindName(sid, kind)}`), phase, restart);
+  const who = aiName();
+  const restart = btn(`Uruchom ${who}`, () => CHAT.id && api(`/api/chat/${CHAT.id}/term/restart`, "POST"), "ghost sm", "refresh",
+    { title: `${who} z tą rozmową od nowa w tym CMD (np. po /exit)` });
+  const bar = h("div", { class: "con-bar" }, icon("terminal"), h("span", { class: "grow con-title" }, `${isGemini() ? "Gemini (Antigravity CLI)" : "Claude Code"} — ${s.name} · ${kindName(sid, kind)}`), phase, restart);
   return { root: h("div", { class: "con" }, bar, screen), bar, screen, phase, restart, cid: null, term: null, es: null, ro: null };
 }
 
@@ -333,7 +360,8 @@ async function newTermChat(sid, kind) {
 }
 
 function setTermPhase(T, ph) {
-  T.phase.textContent = ph === "claude" ? "Claude Code" : ph === "cmd" ? "CMD (Claude zamknięty)" : "zamknięty";
+  const gem = isGemini();  // faza "claude" = AI pracuje w CMD (u Gemini to agy)
+  T.phase.textContent = ph === "claude" ? (gem ? "Gemini" : "Claude Code") : ph === "cmd" ? `CMD (${gem ? "Gemini" : "Claude"} zamknięty)` : "zamknięty";
   T.phase.className = "term-phase " + (ph || "off");
   T.restart.hidden = ph === "claude";
 }
@@ -433,9 +461,11 @@ async function notesDialog(sid, kind) {
 
 async function chatListDialog(sid, kind) {
   const r = await api(`/api/chat?subject=${encodeURIComponent(sid)}&kind=${encodeURIComponent(kind)}`);
+  const proj = isGemini() ? "gemini" : "claude";
   const rows = r.chats.map((c) => h("button", { type: "button", class: "chat-row" + (c.id === CHAT.id ? " on" : ""), onclick: () => { closeModal(); go(`#rozmowa/${sid}/${kind}/${c.id}`); } },
     icon(c.state !== "idle" ? "loader" : "chat", c.state !== "idle" ? "spin" : ""),
-    h("span", { class: "grow" }, h("b", {}, c.title), h("span", { class: "small muted" }, `${fmtTs(c.updated)} · ${plural(c.count, "wiadomość", "wiadomości", "wiadomości")}`))));
+    h("span", { class: "grow" }, h("b", {}, c.title), h("span", { class: "small muted" }, `${fmtTs(c.updated)} · ${(c.provider || "claude") === "gemini" ? "rozmowa w CMD" : plural(c.count, "wiadomość", "wiadomości", "wiadomości")}`)),
+    (c.provider || "claude") !== proj ? h("span", { class: "pill", title: "Rozmowa z innym AI niż teraz używa projekt — tylko do odczytu" }, (c.provider || "claude") === "gemini" ? "Gemini" : "Claude") : null));
   modal(h("h2", {}, `Rozmowy · ${subjName(sid)} · ${kindName(sid, kind)}`),
     rows.length ? h("div", { class: "chat-list" }, rows) : emptyBox("chat", "Jeszcze nie ma rozmów."),
     acts(btn("Zamknij", closeModal, "ghost"), btn("Nowa rozmowa", () => { closeModal(); go(`#rozmowa/${sid}/${kind}`); }, "primary", "plus")));
