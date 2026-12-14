@@ -146,12 +146,13 @@ function viewChat(r) {
     e.stopPropagation();
   };
 
+  const lessonBtn = gem ? null : btn("Zrób lekcję", chatLesson, "sm", "sparkles", { title: "Wysyła do Claude sam skill lekcji (Ustawienia → Claude), z tym, co wpisałeś w polu wiadomości" });
   const head = h("div", { class: "chat-head" },
     iconBtn("back", "Wróć do przedmiotu", () => go(`#przedmiot/${sid}/${kind}`)),
     h("div", { class: "badge", style: { background: s.color } }, s.name.charAt(0).toUpperCase()),
     h("div", { class: "grow chat-title" }, h("b", {}, `${s.name} · ${kindName(sid, kind)}`), titleEl),
     viewSeg,
-    gem ? null : btn("Zrób lekcję", chatLesson, "sm", "sparkles", { title: "Wysyła do Claude sam skill lekcji (Ustawienia → Claude), z tym, co wpisałeś w polu wiadomości" }),
+    lessonBtn,
     btn("Notatki", () => notesDialog(sid, kind), "ghost sm", "pin", { title: "Twoje notatki dla Claude (KONTEKST.md)" }),
     cmdBtn,
     btn("Rozmowy", () => chatListDialog(sid, kind), "ghost sm", "chat"),
@@ -160,7 +161,7 @@ function viewChat(r) {
 
   const main = h("div", { class: "chat-main" }, scroll, compose);
   const body = h("div", { class: `chat-body ${mode}` }, mode !== "console" ? main : null, term ? term.root : null);
-  Object.assign(CHAT.els, { body, main });
+  Object.assign(CHAT.els, { body, main, ownAi: [viewSeg, lessonBtn, cmdBtn] });
   const page = h("div", { class: "page wide" }, h("div", { class: "chat" }, head, body));
   if (cid) {
     list.append(h("div", { class: "chat-loading" }, icon("loader", "spin"), "Wczytuję rozmowę…"));
@@ -187,6 +188,7 @@ function chatReadOnly(provider) {
   if (e.body && e.main && !e.main.isConnected) e.body.append(e.main);
   if (e.body) e.body.className = "chat-body chat";
   CHAT.roProvider = provider;
+  for (const el of e.ownAi || []) if (el) el.remove();  // wygląd, lekcja i CMD dotyczą AI projektu, nie tej rozmowy
   e.compose.replaceChildren(h("div", { class: "note" }, icon("info"), h("div", {}, CHAT.readonly + " Zacznij nową rozmowę przyciskiem „Nowa”.")));
 }
 
