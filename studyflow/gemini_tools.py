@@ -248,6 +248,9 @@ def _target(info: dict) -> str:
     return ""
 
 
+MEDIA_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".bmp", ".tif", ".tiff"}
+
+
 class EventReader:
     """Zdarzenia `agy --output-format stream-json` → dziennik zadania (job.log / job.stage) i wynik."""
 
@@ -256,6 +259,7 @@ class EventReader:
         self.final: dict = {}
         self.conversation = ""
         self._text: dict[int, str] = {}
+        self.media: list[str] = []  # otwarte PDF-y i obrazy (agy wysyła je do API jako załączniki)
 
     def line(self, line: str):
         try:
@@ -288,11 +292,24 @@ class EventReader:
             name = s.get("tool_name") or (s.get("tool_info") or {}).get("name") or "?"
             target = _target(s.get("tool_info") or {})
             if state == "ACTIVE":
+                if target and Path(target).suffix.lower() in MEDIA_SUFFIXES and target not in self.media:
+                    self.media.append(target)
                 job.log(f"🔧 {name} {target}".rstrip())
                 job.stage = f"{name} {Path(target).name if target else ''}".strip()[:140]
             elif state == "ERROR":
                 err = ((s.get("tool_info") or {}).get("error") or {}).get("message") or "błąd"
                 job.log(f"⚠ {name}: {' '.join(err.split())[:300]}")
+
+    def error_text(self, code: int) -> str:
+        """Błąd tury dla ucznia. API Gemini odrzuca niektóre PDF-y (np. eksport z PowerPointa 2010) — błąd
+        przerywa całą lekcję, więc mówimy, które pliki właśnie były otwierane i co z nimi zrobić."""
+        err = self.final.get("error") or f"Gemini zakończył się kodem {code}"
+        if "media data" in err and self.media:
+            names = ", ".join(Path(m).name for m in self.media[-3:])
+            err = (f"Gemini nie przyjął jednego z plików materiałów ({names}). Zapisz go ponownie jako PDF "
+                   "(np. Drukuj → Microsoft Print to PDF) albo przenieś poza materialy/, albo w „Dodatkowe życzenia” "
+                   f"napisz, żeby go pominął. Szczegóły: {err}")
+        return err
 
     def tokens(self) -> dict | None:
         u = self.final.get("usage") or {}
@@ -380,7 +397,7 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
         job.result = {"text": final.get("response", ""), "tokens": reader.tokens(), "turns": final.get("num_turns"),
                       "provider": "gemini"}
         if code != 0 or final.get("status") not in (None, "SUCCESS") or not final:
-            raise RuntimeError(final.get("error") or f"Gemini zakończył się kodem {code}")
+            raise RuntimeError(reader.error_text(code))
         denied = final.get("denied_actions") or []
         if denied:
             job.log(f"⚠ Odmówiono {len(denied)} działań: " + ", ".join(d.get("action", "?") for d in denied))

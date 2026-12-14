@@ -51,6 +51,20 @@ def test_denied_reason_names_the_action():
     assert gemini_tools.denied_reason([]) == ""
 
 
+def test_rejected_media_names_opened_files():
+    r = gemini_tools.EventReader(jobs.Job("lesson", "test", {}))
+    for path in ("C:/z/materialy/notatki.md", "C:/z/materialy/Lab 1.pdf", "C:/z/materialy/tablica.jpeg"):
+        r.line(json.dumps({"event": "step_update", "step_update": {
+            "step_type": "tool", "state": "ACTIVE", "tool_name": "read_file",
+            "tool_info": {"name": "read_file", "parameters": {"Path": path}}}}))
+    r.line(json.dumps({"event": "result", "result": {"status": "ERROR", "error":
+        "INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed."}}))
+    msg = r.error_text(0)
+    assert "Lab 1.pdf, tablica.jpeg" in msg and "notatki.md" not in msg and "INVALID_ARGUMENT" in msg
+    r.final["error"] = "quota exceeded"
+    assert r.error_text(0) == "quota exceeded"
+
+
 def test_non_json_lines_are_logged():
     r = gemini_tools.EventReader(jobs.Job("lesson", "test", {}))
     r.line("jetski: no output produced\n")
