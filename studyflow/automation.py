@@ -116,13 +116,13 @@ def check() -> None:
 
 
 def _start(store, sid: str, kind: str, day: str, transcripts: list[str], mats: list[dict]) -> None:
-    from . import claude_tools  # noqa: PLC0415 — claude_tools importuje jobs, unikamy pętli przy starcie
+    from . import ai  # noqa: PLC0415 — ai → claude_tools importuje jobs, unikamy pętli przy starcie
 
     names = "\n".join(f"- {store.root / m['path']}" for m in mats) or "- (brak)"
     extra = (f"To są zajęcia z dnia {day}, oznaczone przez studenta jako komplet. Skup się na nich. "
              f"Materiały z tych zajęć:\n{names}")
     try:
-        job = claude_tools.lesson_job(sid, kind, transcripts, extra, meta={"auto": True, "day": day})
+        job = ai.lesson_job(sid, kind, transcripts, extra, meta={"auto": True, "day": day})
     except RuntimeError as e:
         _set(sid, kind, day, state="error", error=str(e))
         _notify_error(sid, kind, day, str(e))

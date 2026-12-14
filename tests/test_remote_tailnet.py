@@ -105,7 +105,9 @@ def test_lesson_prompt_only_via_explicit_request():
     na zajęciach (automation.py — też świadoma decyzja użytkownika, można je wyłączyć w Ustawieniach)."""
     from pathlib import Path
     src = (Path(__file__).parent.parent / "studyflow").rglob("*.py")
-    users = [p.name for p in src if "lesson_job(" in p.read_text(encoding="utf-8") and p.name != "claude_tools.py"]
+    # definicje (claude_tools, gemini_tools) i wybór dostawcy projektu (ai.py) same niczego nie wysyłają
+    defs = {"claude_tools.py", "gemini_tools.py", "ai.py"}
+    users = [p.name for p in src if "lesson_job(" in p.read_text(encoding="utf-8") and p.name not in defs]
     assert sorted(users) == ["app.py", "automation.py"]
 
 

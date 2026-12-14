@@ -73,15 +73,24 @@ def chats_dir() -> Path:
 
 
 # ---------------------------------------------------------------- rozmowa
+def project_provider() -> str:
+    """Dostawca AI projektu (ai.py) — bez importu ai, który importuje ten moduł pośrednio."""
+    p = get_store().settings.get("ai_provider") or "claude"
+    return p if p in ("claude", "gemini") else "claude"
+
+
 class Chat:
-    def __init__(self, subject: str, kind: str, cid: str | None = None):
+    def __init__(self, subject: str, kind: str, cid: str | None = None, provider: str = "claude"):
         self.id = cid or new_id()
         self.subject = subject
         self.kind = kind
+        self.provider = provider           # "claude" | "gemini" — rozmowy nie da się przenieść między nimi
         self.title = ""
         self.created = time.time()
         self.updated = self.created
-        self.session = str(uuid.uuid4())   # id rozmowy w Claude Code (--session-id / --resume)
+        # id rozmowy: w Claude Code (--session-id / --resume) albo w agy (--conversation; poznajemy je dopiero po
+        # pierwszej wiadomości w CMD — terminal.py)
+        self.session = str(uuid.uuid4()) if provider == "claude" else ""
         self.started = False               # czy Claude Code ma już tę rozmowę zapisaną
         self.messages: list[dict] = []
         self.cost = 0.0
@@ -113,7 +122,7 @@ class Chat:
         d = {"id": self.id, "subject": self.subject, "kind": self.kind, "title": self.title or "Nowa rozmowa",
              "created": self.created, "updated": self.updated, "state": self.state,
              "count": sum(1 for m in self.messages if m["role"] == "user"), "cost": round(self.cost, 4),
-             "notes": self.notes}
+             "notes": self.notes, "provider": self.provider}
         if full:
             d["messages"] = self.messages
         return d
@@ -131,9 +140,11 @@ class Chat:
     @classmethod
     def load(cls, p: Path) -> "Chat":
         d = json.loads(p.read_text(encoding="utf-8"))
-        c = cls(d["subject"], d["kind"], d["id"])
+        c = cls(d["subject"], d["kind"], d["id"], d.get("provider") or "claude")
         c.title, c.created, c.updated = d.get("title", ""), d.get("created", c.created), d.get("updated", c.updated)
         c.session, c.started = d.get("session") or c.session, bool(d.get("started"))
+        if c.provider == "gemini" and not c.session:
+            c.started = False
         c.messages, c.cost = d.get("messages", []), float(d.get("cost") or 0)
         c.notes, c.notes_sent = d.get("notes", True) is not False, d.get("notes_sent", "")
         for m in c.messages:  # odpowiedź przerwana zamknięciem aplikacji
@@ -483,10 +494,22 @@ class Chat:
         self._blocks.clear()
 
     # ---------- akcje ucznia
+    def read_only(self) -> str:
+        """Powód, dla którego tej rozmowy nie da się kontynuować (inny dostawca AI niż projekt), albo ""."""
+        if self.provider != project_provider():
+            who = "Claude" if self.provider == "claude" else "Gemini"
+            return f"Ta rozmowa była z {who} — projekt używa teraz innego AI, więc można ją tylko przeczytać. Zacznij nową."
+        return ""
+
     def send(self, text: str):
         text = text.strip()
         if not text:
             raise ValueError("Pusta wiadomość")
+        why = self.read_only()
+        if why:
+            raise RuntimeError(why)
+        if self.provider == "gemini" and self.term is None:
+            raise RuntimeError("Rozmowa z Gemini działa w CMD w tym oknie — uruchom go przyciskiem „Uruchom Gemini”.")
         with self.lock:
             pending = [a for a in self.asks.values() if a.get("answer") is None]
             if pending:  # wiadomość w trakcie pytania = odpowiedź na nie
@@ -621,6 +644,8 @@ class Chat:
     def to_cmd(self) -> dict:
         """Ta sama rozmowa (sesja Claude Code) w oknie konsoli: `claude --resume <id>` w folderze zajęć.
         Proces w aplikacji się zamyka; wrócić tu można zawsze — Claude pamięta też część z CMD."""
+        if self.provider != "claude" or self.read_only():
+            raise RuntimeError(self.read_only() or "Rozmowa z Gemini jest już w CMD w tym oknie.")
         self.stop()
         folder = ensure_class(get_store(), self.subject, self.kind)
         with self.lock:
@@ -716,7 +741,7 @@ def create(subject: str, kind: str) -> Chat:
     store = get_store()
     if not store.has_form(subject, kind):
         raise ValueError("Nie ma takich zajęć")
-    c = Chat(subject, kind)
+    c = Chat(subject, kind, provider=project_provider())
     with _lock:
         _chats[c.id] = c
     return c
@@ -735,6 +760,7 @@ def list_chats(subject: str | None = None, kind: str | None = None) -> list[dict
         live = _chats.get(raw.get("id", ""))
         out.append({"id": raw["id"], "subject": raw.get("subject"), "kind": raw.get("kind"),
                     "title": raw.get("title") or "Nowa rozmowa", "updated": raw.get("updated", 0),
+                    "provider": raw.get("provider") or "claude",
                     "count": sum(1 for m in raw.get("messages", []) if m.get("role") == "user"),
                     "state": live.state if live else "idle"})
     return sorted(out, key=lambda x: -x["updated"])
@@ -759,7 +785,8 @@ def delete(cid: str) -> bool:
 def discard_empty(cid: str) -> bool:
     """Rozmowa otwarta i porzucona bez żadnej wiadomości (np. „Nowa” w widoku CMD) znika bez śladu."""
     c = _chats.get(cid)
-    if not c or c.messages or c.proc or c.subs or c.term is not None or session_saved(c.session):
+    if not c or c.messages or c.proc or c.subs or c.term is not None \
+            or (c.started if c.provider == "gemini" else session_saved(c.session)):
         return False
     with _lock:
         _chats.pop(cid, None)
@@ -772,6 +799,24 @@ def stop_all():
     for c in list(_chats.values()):
         if c.proc:
             c.stop()
+
+
+def live() -> list[Chat]:
+    """Rozmowy wczytane w tej sesji aplikacji."""
+    return list(_chats.values())
+
+
+def remove_mcp_configs() -> int:
+    """Pliki mostka pytań (`*.mcp.json`) — przy konwersji na Gemini niepotrzebne (Claude tworzy je na nowo)."""
+    n = 0
+    d = chats_dir()
+    for p in d.glob("*.mcp.json") if d.exists() else []:
+        try:
+            p.unlink()
+            n += 1
+        except OSError:
+            pass
+    return n
 
 
 def _reaper():

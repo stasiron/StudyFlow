@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import chat
+from . import chat, gemini_tools
 from .claude_tools import base_prompt_args, claude_exe, class_title, clean_env
 from .media import NO_WINDOW
 from .store import get_store
@@ -93,6 +93,7 @@ class Term:
         self._paste_lock = threading.Lock()
         self._tail_stop = threading.Event()
         self._tail: threading.Thread | None = None
+        self._known: set[str] | None = None  # Gemini: rozmowy agy sprzed startu nowej rozmowy w CMD
 
     # ---------- wyjście do panelu
     def _out(self, data: str):
@@ -135,6 +136,12 @@ class Term:
         if not available():
             raise RuntimeError("Wbudowany CMD działa tylko na Windows (brak pakietu pywinpty).")
         c = self.chat
+        why = c.read_only()
+        if why:
+            raise RuntimeError(why)
+        if c.provider == "gemini":
+            self._spawn_gemini()
+            return
         exe = claude_exe()
         if not exe:
             raise RuntimeError("Nie znaleziono Claude Code (polecenie `claude`). Ustawienia → Claude pokażą, jak go zainstalować.")
@@ -165,6 +172,52 @@ class Term:
         self._start_tail()
         log.info("Rozmowa %s: Claude w CMD (%s)", c.id, "wznowienie" if "--resume" in args else "nowa")
 
+    def _spawn_gemini(self):
+        """Antigravity CLI (`agy`) z modelem Gemini w pseudokonsoli. Zasady StudyFlow czyta sam z
+        .agents/rules/studyflow.md; bez MCP i bez dymków (zapisu rozmowy agy — bazy SQLite — nie czytamy).
+        Faza zostaje "claude" (= AI pracuje w CMD) — tak samo działa Esc, /exit i „Uruchom”."""
+        c = self.chat
+        exe = gemini_tools.agy_exe()
+        if not exe:
+            raise RuntimeError("Nie znaleziono Antigravity CLI (polecenie `agy`). Ustawienia → AI pokażą, jak go zainstalować.")
+        store = get_store()
+        folder = ensure_class(store, c.subject, c.kind)
+        gemini_tools.write_rules(store, c.subject, c.kind)
+        self.resolve_conversation()
+        args = ["--mode", "accept-edits", *gemini_tools.model_args()]
+        if c.started and c.session:
+            args = ["--conversation", c.session, *args]
+            self._known = None
+        else:  # nowa rozmowa: jej id poznamy po fakcie (resolve_conversation)
+            self._known = set(gemini_tools.conversations() or {}) or None
+        self.started_at = time.monotonic()
+        self.booted, self.screen = False, ""
+        try:
+            self._spawn([exe, *args], folder, clean_env(), "claude")
+        except Exception as e:  # noqa: BLE001 — pywinpty zgłasza różne wyjątki
+            log.exception("Start Gemini w CMD")
+            raise RuntimeError(f"Nie udało się uruchomić CMD z Gemini: {e}") from None
+        log.info("Rozmowa %s: Gemini w CMD (%s)", c.id, "wznowienie" if "--conversation" in args else "nowa")
+
+    def resolve_conversation(self):
+        """Gemini: id nowej rozmowy agy z tego CMD (jedyna nowa od startu) → chat.session, żeby następne
+        uruchomienie wróciło do niej (`--conversation`). Tytuł rozmowy bierzemy od agy."""
+        c = self.chat
+        if c.provider != "gemini" or self._known is None:
+            return
+        found = gemini_tools.new_conversation(self._known, gemini_tools.conversations())
+        if not found:
+            return
+        cid, title = found
+        self._known = None
+        with c.lock:
+            c.session, c.started = cid, True
+            if title and not c.title:
+                c.title = title[:70]
+            c.updated = time.time()
+            c.save()
+        log.info("Rozmowa %s: rozmowa agy %s", c.id, cid)
+
     def _spawn(self, argv: list[str], cwd: Path, env: dict, phase: str):
         rows, cols = self.size
         if self.buf:  # nowa pseudokonsola rysuje od lewego górnego rogu: stary ekran zostaje w historii nad nią
@@ -190,13 +243,17 @@ class Term:
             if self.proc is not proc:  # zamknięty przez nas (restart, stop)
                 return
         if phase == "claude":  # poza blokadą Term — Chat bierze swoją
+            self.resolve_conversation()
             self.chat.term_claude_closed()
         with self.lock:
             if self.proc is not proc:
                 return
             if phase == "claude":
-                self._out("\r\n\x1b[90m[Claude zakończył pracę — to zwykły CMD w folderze zajęć. "
-                          "Wiadomość z czatu albo przycisk „Uruchom Claude” wróci do tej samej rozmowy.]\x1b[0m\r\n")
+                how = ("Przycisk „Uruchom Gemini”" if self.chat.provider == "gemini"
+                       else "Wiadomość z czatu albo przycisk „Uruchom Claude”")
+                who = "Gemini" if self.chat.provider == "gemini" else "Claude"
+                self._out(f"\r\n\x1b[90m[{who} zakończył pracę — to zwykły CMD w folderze zajęć. "
+                          f"{how} wróci do tej samej rozmowy.]\x1b[0m\r\n")
                 try:
                     self._spawn(["cmd.exe", "/k", "chcp 65001 >nul"], cwd, env, "cmd")
                     return
@@ -296,6 +353,7 @@ class Term:
         with self.lock:
             self._kill()
         self._tail_stop.set()
+        self.resolve_conversation()
         self.chat.term_claude_closed()
         self._event({"type": "phase", "phase": ""})
 
@@ -371,6 +429,11 @@ def stop(cid: str):
 def stop_all():
     for cid in list(_terms):
         stop(cid)
+
+
+def open_count() -> int:
+    """Ile CMD w oknach rozmów jeszcze działa (konwersja projektu czeka, aż się zamkną)."""
+    return sum(1 for t in list(_terms.values()) if t.alive())
 
 
 def close_idle():

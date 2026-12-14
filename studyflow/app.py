@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import Scope
 
-from . import (__version__, automation, backup, chat, claude_tools, engine, holidays, importer, jobs, lan, materials, notes, publish, schedule,
+from . import (__version__, ai, automation, backup, chat, claude_tools, gemini_tools, engine, holidays, importer, jobs, lan, materials, notes, publish, schedule,
                site, study_time, tailnet, terminal, updates, winapp, workspace)
 from .config import PACKAGE_DIR, active_project, backup_root, load_config, save_config
 from .store import (DEFAULT_FORM, EVENT_KINDS, INBOX_DIR, LANGS, PALETTE, REPEATING, REPEATS, SUBJECTS_DIR,
@@ -274,6 +274,29 @@ def engine_status(refresh: bool = False):
     if refresh:
         engine.refresh_status()
     return engine.status()
+
+
+@app.get("/api/status/ai")
+def ai_status(refresh: bool = False):
+    """Ustawienia → AI: dostawca projektu, stan obu programów i modele Gemini (tylko gdy agy jest)."""
+    p = ai.provider()
+    gem = gemini_tools.status(refresh)
+    return {"provider": p, "name": ai.name(p), "claude": claude_tools.status(refresh), "gemini": gem,
+            "models": gemini_tools.models(refresh) if gem.get("installed") else [],
+            "rules": gemini_tools.rules_text() if p == "gemini" else ""}
+
+
+@app.post("/api/ai/convert")
+def ai_convert(item: dict = Body(...)):
+    """Projekt na Claude albo na Gemini — porządkuje pliki zależne od dostawcy (ai.convert)."""
+    try:
+        out = ai.convert(str(item.get("to") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from None
+    schedule_rebuild()
+    return out
 
 
 @app.get("/api/status/claude")
@@ -721,6 +744,8 @@ def save_settings(item: dict = Body(...)):
         for k in ("lesson_command", "lesson_base_prompt", "chat_base_prompt"):
             if isinstance(item.get(k), str):
                 st[k] = item[k].strip()[:20000]
+        if isinstance(item.get("gemini_model"), str) and re.fullmatch(r"[a-z0-9.\-]{0,80}", item["gemini_model"]):
+            st["gemini_model"] = item["gemini_model"]
         if item.get("chat_view") in CHAT_VIEWS:
             st["chat_view"] = item["chat_view"]
         if item.get("autostart_chat") in claude_tools.AUTOSTART_MODES:
@@ -1326,7 +1351,7 @@ def claude_lesson(item: dict = Body(...)):
         if not course or not any(x["n"] == next_n and not x["file"] for x in course["lessons"]):
             raise HTTPException(400, "Tej lekcji nie ma w planie kursu albo już jest gotowa")
         try:
-            job = claude_tools.lesson_job(sid, kind, [], item.get("extra", ""), next_n, item.get("feedback", ""))
+            job = ai.lesson_job(sid, kind, [], item.get("extra", ""), next_n, item.get("feedback", ""))
         except RuntimeError as e:
             raise HTTPException(400, str(e)) from None
         return job.to_dict()
@@ -1343,7 +1368,7 @@ def claude_lesson(item: dict = Body(...)):
     if not transcripts and not only_materials:
         raise HTTPException(400, "Brak nowych transkrypcji — wybierz je ręcznie")
     try:
-        job = claude_tools.lesson_job(sid, kind, transcripts, item.get("extra", ""))
+        job = ai.lesson_job(sid, kind, transcripts, item.get("extra", ""))
     except RuntimeError as e:
         raise HTTPException(400, str(e)) from None
     return job.to_dict()

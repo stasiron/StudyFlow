@@ -161,6 +161,16 @@ def _sh(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+GEMINI_NO_REMOTE = ("Ten projekt używa Gemini — rozmowy z telefonu (Remote Control) działają tylko z Claude. "
+                    "Rozmawiaj w oknie rozmowy przy zajęciach.")
+
+
+def _require_claude() -> None:
+    """Remote Control i okna konsoli z `claude` tylko w projektach z Claude (Ustawienia → AI)."""
+    if get_store().settings.get("ai_provider") == "gemini":
+        raise RuntimeError(GEMINI_NO_REMOTE)
+
+
 def class_title(subject_id: str, kind: str) -> str:
     subj = get_store().subject(subject_id) or {"name": subject_id}
     form = safe_name(get_store().form_name(subject_id, kind), kind)
@@ -168,6 +178,7 @@ def class_title(subject_id: str, kind: str) -> str:
 
 
 def open_terminal(subject_id: str, kind: str) -> dict:
+    _require_claude()
     store = get_store()
     folder = ensure_class(store, subject_id, kind)
     title = class_title(subject_id, kind)
@@ -182,6 +193,7 @@ def subject_title(subject_id: str) -> str:
 
 def open_subject_terminal(subject_id: str) -> dict:
     """Rozmowa z Remote Control w folderze przedmiotu (wszystkie formy zajęć naraz) — z panelu sterowania."""
+    _require_claude()
     store = get_store()
     if not store.subject(subject_id):
         raise RuntimeError("Nie ma takiego przedmiotu")
@@ -200,6 +212,7 @@ def session_name() -> str:
 
 def open_remote_server() -> dict:
     """Serwer Remote Control w folderze nauki: z telefonu zaczynasz dowolnie wiele nowych rozmów."""
+    _require_claude()
     store = get_store()
     name = session_name()
     _open_console(store.root, name + " (Remote)", ["remote-control", "--name", name,
@@ -211,6 +224,7 @@ def open_root_chat() -> dict:
     """Rozmowa z Claude w folderze nauki (wszystkie przedmioty) z włączonym Remote Control.
 
     Wznawia ostatnią rozmowę z tego folderu (`--continue`), a gdy jej nie ma — zaczyna nową."""
+    _require_claude()
     store = get_store()
     name = session_name()
     args = ["--remote-control", name]
@@ -263,7 +277,7 @@ def autostart(mode: str) -> dict | None:
     """Wywoływane przy starcie okna projektu, gdy użytkownik to włączył w ustawieniach.
 
     Samo uruchomienie rozmowy nie wysyła niczego do modelu — tokeny zużywa dopiero Twoja wiadomość."""
-    if mode not in ("chat", "server") or not claude_exe():
+    if mode not in ("chat", "server") or not claude_exe() or get_store().settings.get("ai_provider") == "gemini":
         return None
     name = session_name()
     if remote_running(name):

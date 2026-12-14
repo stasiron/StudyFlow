@@ -81,6 +81,8 @@ DEFAULT_DATA: dict[str, Any] = {
         "claude_lang_info": True,     # dołączaj język nauki i terminologię
         "chat_cmd": True,             # w rozmowie przycisk „Przejdź do CMD” (ta sama sesja w oknie konsoli)
         "chat_view": "chat",          # wygląd rozmowy: "chat" (dymki) | "split" (dymki + konsola) | "console" (konsola)
+        "ai_provider": "claude",      # kto robi lekcje i rozmawia: "claude" (Claude Code) | "gemini" (Antigravity CLI, ai.py)
+        "gemini_model": "",           # model Gemini dla `agy --model` (np. gemini-4-neon-high); pusty = domyślny agy
         "engine": {
             "model": "large-v3",
             "device": "auto",         # auto | cuda | cpu

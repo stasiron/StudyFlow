@@ -67,6 +67,7 @@ def listing(fresh: bool = False) -> dict:
         for f in s["forms"]:
             f["running"] = f["session"] in running
     return {"project": proj["name"] if proj else "StudyFlow", "claude": bool(claude_tools.claude_exe()),
+            "gemini": store.settings.get("ai_provider") == "gemini",
             "root": {"session": root_name, "running": root_name in running}, "subjects": subjects}
 
 
@@ -258,7 +259,8 @@ function row(cls, color, name, running, data) {
     <button type="button" ${running ? 'class="ghost"' : ""} data-wake='${esc(JSON.stringify(data))}'>${running ? "Działa" : "Obudź"}</button></div>`;
 }
 function render(d) {
-  $("#sub").textContent = d.project + (d.claude ? "" : " · na komputerze nie znaleziono Claude Code");
+  $("#sub").textContent = d.project + (d.gemini ? " · projekt używa Gemini — rozmowy z telefonu działają tylko z Claude"
+    : d.claude ? "" : " · na komputerze nie znaleziono Claude Code");
   $("#root").textContent = d.root.running ? "Cała nauka · działa" : "Obudź całą naukę";
   $("#root").dataset.wake = "{}";
   if (!d.subjects.length) { $("#list").innerHTML = '<p class="sub">Nie ma jeszcze przedmiotów.</p>'; return; }
