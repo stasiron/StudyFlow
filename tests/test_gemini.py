@@ -44,6 +44,13 @@ def test_denied_shell_command_is_reported():
     assert any(line.startswith("⚠ run_command:") for line in r.job.lines)
 
 
+def test_denied_reason_names_the_action():
+    assert "polecenie powłoki" in gemini_tools.denied_reason([{"action": "command", "display_name": "Bash"}])
+    assert gemini_tools.denied_reason([{"action": "read_file", "display_name": "ReadFile"}]) == \
+        " (agy w tle nie pozwolił na: read_file)"
+    assert gemini_tools.denied_reason([]) == ""
+
+
 def test_non_json_lines_are_logged():
     r = gemini_tools.EventReader(jobs.Job("lesson", "test", {}))
     r.line("jetski: no output produced\n")
@@ -57,9 +64,10 @@ def test_lesson_prompt_and_command(proj):
     assert prompt.startswith("/teach o prądzie")
     assert "w1.md" in prompt and "Krótko." in prompt
     assert gemini_tools.TOOLS_RULE in prompt and "NIE zadawaj uczniowi" in prompt
-    cmd = gemini_tools.lesson_cmd("agy.exe", prompt)
+    cmd = gemini_tools.lesson_cmd("agy.exe", prompt, proj.root)
     assert cmd[:5] == ["agy.exe", "--output-format", "stream-json", "--mode", "accept-edits"]
     assert cmd[cmd.index("--model") + 1] == "gemini-4-neon-high"
+    assert cmd[cmd.index("--add-dir") + 1] == str(proj.root)  # _assets/ projektu do odczytu
     assert json.loads(cmd[cmd.index("--settings") + 1]) == gemini_tools.LESSON_SETTINGS
     assert cmd[-1] == "--print=" + prompt  # jeden argument: prompt od „-” nie zostanie wzięty za opcję
 
@@ -254,7 +262,7 @@ def test_gemini_cmd_resumes_resolved_conversation(fresh, monkeypatch):
     monkeypatch.setattr(terminal.Term, "_spawn", lambda self, argv, cwd, env, phase: spawned.append(argv))
 
     t._spawn_claude()
-    assert spawned[-1] == ["agy.exe", "--mode", "accept-edits", "--model", "gemini-4-neon-low"]
+    assert spawned[-1] == ["agy.exe", "--mode", "accept-edits", "--model", "gemini-4-neon-low", "--add-dir", str(fresh.root)]
     assert (fresh.class_dir("fiz", "ogolny") / gemini_tools.RULES_FILE).is_file()
 
     listing.append({"old": "", "nowa-rozmowa": "Prąd stały"})

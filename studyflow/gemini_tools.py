@@ -322,10 +322,27 @@ def lesson_prompt(subject_id: str, kind: str, transcripts: list[str], extra: str
     return "\n\n".join(blocks)[:MAX_ARG_CHARS]
 
 
-def lesson_cmd(exe: str, prompt: str) -> list[str]:
+def workspace_args(root) -> list[str]:
+    """Folder projektu w obszarze roboczym agy: bez tego `agy -p` odmawia odczytu np. _assets/lekcja.css
+    (folder zajęć jest 3 poziomy niżej) i kończy turę. Wzorce ścieżek w `permissions.allow` (read_file(C:\\x\\**))
+    agy 1.5 nie dopasowuje — działa tylko `--add-dir`, ograniczony do tego projektu."""
+    return ["--add-dir", str(root)] if root else []
+
+
+def lesson_cmd(exe: str, prompt: str, root=None) -> list[str]:
     # `-p=<tekst>`: przy `-p <tekst>` tekst zaczynający się od „-” agy wziąłby za opcję
-    return [exe, "--output-format", "stream-json", "--mode", "accept-edits", *model_args(),
+    return [exe, "--output-format", "stream-json", "--mode", "accept-edits", *model_args(), *workspace_args(root),
             "--settings", json.dumps(LESSON_SETTINGS), f"--print={prompt}"]
+
+
+def denied_reason(denied: list[dict]) -> str:
+    """Dlaczego agy przerwał turę — z `denied_actions` wyniku (np. {action: command} albo {action: read_file})."""
+    if not denied:
+        return ""
+    if any(d.get("action") == "command" for d in denied):
+        return " (próbował uruchomić polecenie powłoki — w StudyFlow jest wyłączone)"
+    names = ", ".join(sorted({d.get("action") or d.get("display_name") or "?" for d in denied}))
+    return f" (agy w tle nie pozwolił na: {names})"
 
 
 def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = "",
@@ -355,7 +372,7 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
         job.set_stage("Gemini pracuje…")
         before = _lessons_state(folder)
         reader = EventReader(job)
-        cmd = lesson_cmd(exe, prompt)
+        cmd = lesson_cmd(exe, prompt, store.root)
         code = jobs._run_proc(job, cmd, cwd=folder, env=clean_env(), on_line=reader.line)
         if job.status == "cancelled":
             return
@@ -369,7 +386,7 @@ def lesson_job(subject_id: str, kind: str, transcripts: list[str], extra: str = 
             job.log(f"⚠ Odmówiono {len(denied)} działań: " + ", ".join(d.get("action", "?") for d in denied))
         if not _wrote_lesson(folder, before):
             said = " ".join((final.get("response") or "").split())
-            why = " (próbował uruchomić polecenie powłoki — w StudyFlow jest wyłączone)" if denied else ""
+            why = denied_reason(denied)
             raise RuntimeError("Gemini nie zapisał lekcji" + why + (f". Napisał: {said[:400]}" if said else "."))
 
         def mark(d):

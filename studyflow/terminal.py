@@ -184,7 +184,7 @@ class Term:
         folder = ensure_class(store, c.subject, c.kind)
         gemini_tools.write_rules(store, c.subject, c.kind)
         self.resolve_conversation()
-        args = ["--mode", "accept-edits", *gemini_tools.model_args()]
+        args = ["--mode", "accept-edits", *gemini_tools.model_args(), *gemini_tools.workspace_args(store.root)]
         if c.started and c.session:
             args = ["--conversation", c.session, *args]
             self._known = None
