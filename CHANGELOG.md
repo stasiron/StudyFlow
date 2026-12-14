@@ -3,6 +3,22 @@
 Wszystkie istotne zmiany w StudyFlow. Najnowsze na górze. Opis każdego wydania na GitHubie powstaje z sekcji
 „Co nowego w X.Y.Z” w tym pliku (`.github/workflows/release.yml`).
 
+## Co nowego w 0.9.0
+
+- **Gemini 4 zamiast Claude (do wyboru na projekt):** *Ustawienia → Claude → Przełącz na Gemini…*. Lekcje i rozmowę
+  robi wtedy Antigravity CLI (`agy`) zalogowany Twoim kontem Google, z wybranym modelem Gemini 4
+  (*Ustawienia → AI → Model Gemini*). Przełączenie działa w obie strony i porządkuje tylko pliki zależne od AI:
+  lekcje, plan kursu, notatki, postępy, materiały i nagrania zostają bez zmian.
+  - **Zrób lekcję** i auto-lekcje po *Komplet* działają tak samo; w szczegółach zadania widać zużyte **tokeny**
+    (zamiast kosztu w USD).
+  - **Rozmowa** z Gemini to prawdziwy CMD z `agy` w oknie rozmowy (bez dymków); przycisk **Uruchom Gemini** wraca
+    do tej samej rozmowy.
+  - Zasady StudyFlow (gdzie zapisywać lekcje, wygląd) Gemini czyta z ukrytego pliku `.agents/rules/studyflow.md`
+    w folderze zajęć — nie trafia on na stronę nauki ani do publikacji.
+  - Rozmowy z telefonu (Remote Control) i panel „Obudź” działają tylko z Claude.
+  - Dotychczasowe rozmowy z drugim AI zostają na liście z odznaką, tylko do odczytu.
+- Skill lekcji (`/teach`) dla Gemini trzeba raz skopiować do `~/.gemini/config/skills` — instrukcja w pomocy.
+
 ## Co nowego w 0.8.1
 
 - **Przełącznik wyglądu w nagłówku rozmowy:** *Czat* · *Czat + CMD* · *CMD*. Jednym kliknięciem, bez wchodzenia

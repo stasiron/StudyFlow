@@ -33,7 +33,7 @@ Release history: [CHANGELOG.md](CHANGELOG.md) (in Polish).
 1. Download **`StudyFlow-Setup.exe`** from the [latest release](https://github.com/stasiron/StudyFlow/releases/latest) and run it. The installer is not code-signed, so Windows SmartScreen may warn you. The SHA-256 checksum is in the release notes and in `SHA256SUMS.txt`.
 2. The wizard installs per user, without administrator rights. It downloads `uv`, then Python and the libraries pinned in `uv.lock`, verifying checksums.
 3. In **Settings → Speech recognition**, install the speech engine and download a model (`large-v3`, `large-v3-turbo`, `medium` or `small`). See [docs/MODELE_WHISPER.md](docs/MODELE_WHISPER.md) (in Polish).
-4. For lessons and chat, install **[Claude Code](https://claude.com/claude-code)** and sign in with your own Claude account. A paid plan (Pro, Max, Team or Enterprise) is required. StudyFlow only calls the official `claude` command.
+4. For lessons and chat, install **[Claude Code](https://claude.com/claude-code)** and sign in with your own Claude account. A paid plan (Pro, Max, Team or Enterprise) is required. StudyFlow only calls the official `claude` command. Since 0.9.0 a project can use Gemini 4 instead, through the official Antigravity CLI (`agy`) signed in with your Google account (*Settings → Claude → Switch to Gemini…*); remote access from a phone stays Claude-only.
 
 ## Privacy and token use
 

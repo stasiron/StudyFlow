@@ -104,7 +104,9 @@ flowchart LR
 ## Instalacja
 
 > **Wymagania:** Windows 10 lub 11 (64-bit). Do lekcji i rozmów potrzebny jest
-> [Claude Code](https://claude.com/claude-code) z płatną subskrypcją Claude (Pro, Max, Team lub Enterprise).
+> [Claude Code](https://claude.com/claude-code) z płatną subskrypcją Claude (Pro, Max, Team lub Enterprise)
+> albo — od wersji 0.9.0 — Antigravity CLI (`agy`) z modelami Gemini 4 na Twoim koncie Google
+> (wybór na projekt: *Ustawienia → Claude → Przełącz na Gemini…*).
 > Karta NVIDIA z ≥ 6 GB pamięci przyspiesza transkrypcję, ale nie jest wymagana.
 
 1. Pobierz **`StudyFlow-Setup.exe`** z [najnowszego wydania](https://github.com/stasiron/StudyFlow/releases/latest)
@@ -191,7 +193,7 @@ flowchart LR
 | Okno i serwer | Python 3.11–3.13, [FastAPI](https://fastapi.tiangolo.com/), Uvicorn, [pywebview](https://pywebview.flowrl.com/) |
 | Interfejs | Czysty JavaScript i CSS, bez frameworków i bez kroku budowania |
 | Transkrypcja | [WhisperX](https://github.com/m-bain/whisperX) (faster-whisper, pyannote) w osobnym środowisku |
-| Lekcje i rozmowy | [Claude Code](https://claude.com/claude-code) (`claude -p`, strumień zdarzeń, mostek MCP do pytań) |
+| Lekcje i rozmowy | [Claude Code](https://claude.com/claude-code) (`claude -p`, strumień zdarzeń, mostek MCP do pytań) albo Antigravity CLI z Gemini 4 (`agy -p`, `gemini_tools.py`) |
 | Strona nauki | Szablony Jinja2, KaTeX, własne komponenty quizów |
 | Instalator | [Inno Setup](https://jrsoftware.org/isinfo.php) 6.7+, [uv](https://docs.astral.sh/uv/) z `uv.lock` |
 | CI/CD | GitHub Actions: testy na Windows, wydanie z instalatorem i `SHA256SUMS.txt` |
