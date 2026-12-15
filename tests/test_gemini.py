@@ -294,3 +294,12 @@ def test_discard_empty_keeps_started_gemini_chat(fresh):
     assert not chat.discard_empty(c.id)
     c2 = chat.create("fiz", "ogolny")
     assert chat.discard_empty(c2.id)
+
+
+def test_history_keeps_gemini_tokens(tmp_path):
+    job = jobs.Job("lesson", "Lekcja: test", {"provider": "gemini"})
+    job._history_file = jobs.history_file(tmp_path)
+    job.status, job.result = "done", {"text": "długi tekst", "tokens": {"total": 125005}, "provider": "gemini"}
+    jobs._save_history(job)
+    rec = json.loads(job._history_file.read_text(encoding="utf-8").splitlines()[-1])
+    assert rec["result"] == {"tokens": {"total": 125005}, "provider": "gemini"}  # bez pełnego tekstu odpowiedzi
