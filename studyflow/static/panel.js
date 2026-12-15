@@ -1393,6 +1393,8 @@ async function convertAi(to) {
   if (!(await ask(`Przełączyć projekt na ${name}?`, what, "Przełącz"))) return;
   let r; try { r = await api("/api/ai/convert", "POST", { to }); } catch { return; }
   toast(`Projekt używa teraz ${name}. Dodano plików: ${r.added}, usunięto: ${r.removed}.` + (r.warnings.length ? " " + r.warnings.join(" ") : ""), 10000);
+  if (S.data && S.data.settings) S.data.settings.ai_provider = to;  // karta od razu w nowym trybie; stan agy i modele zaraz dojdą
+  render(true);
   try { AI = await api("/api/status/ai?refresh=true"); } catch { /* później */ }
   refresh();
 }
