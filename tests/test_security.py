@@ -113,6 +113,14 @@ def test_server_separates_panel_and_lessons(server):
     assert st == 200
 
 
+def test_gemini_rules_not_on_study_site(server, proj):
+    rules = proj.root / "przedmioty" / "fiz" / ".agents" / "rules" / "studyflow.md"
+    rules.parent.mkdir(parents=True)
+    rules.write_text("zasady", encoding="utf-8")
+    assert call(server, "GET", "/nauka/przedmioty/fiz/.agents/rules/studyflow.md", "localhost")[0] == 404
+    assert call(server, "GET", "/nauka/lekcja.html", "localhost")[0] == 200
+
+
 # ---------------------------------------------------------------- materiały: bez uruchamiania programów
 def test_materials_open_refuses_executables(proj, monkeypatch):
     opened = []

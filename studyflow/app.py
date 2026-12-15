@@ -194,8 +194,8 @@ class DataStatic(StaticFiles):
 
     async def get_response(self, path: str, scope: Scope):
         self.all_directories = self.get_directories()
-        if path.startswith(".studyflow") or path.endswith("studyflow.json"):
-            raise HTTPException(404)
+        if path.startswith(".studyflow") or path.endswith("studyflow.json") or ".agents" in path.replace("\\", "/").split("/"):
+            raise HTTPException(404)  # .agents/ — zasady dla Gemini (gemini_tools.RULES_FILE), nie treść do nauki
         response = await super().get_response(path, scope)
         file = getattr(response, "path", None)
         if isinstance(response, FileResponse) and file and str(file).lower().endswith(_HTML_EXT):

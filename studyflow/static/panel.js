@@ -214,7 +214,8 @@ const modalEl = () => document.getElementById("modal");
 function modal(...content) {
   const m = modalEl();
   m.classList.remove("help"); // szerokie okno tylko dla poradnika (helpDialog dokłada klasę sam)
-  document.getElementById("modal-body").replaceChildren(...content.flat());
+  // puste elementy (warunkowe `x ? … : null`) pomijamy — replaceChildren wpisałby je jako tekst „null”
+  document.getElementById("modal-body").replaceChildren(...content.flat().filter((x) => x != null && x !== false));
   if (!m.open) m.showModal();
   const first = m.querySelector("input:not([type=hidden]):not([type=checkbox]), textarea, select");
   if (first) setTimeout(() => first.focus(), 30);
@@ -521,8 +522,11 @@ function viewSubject(r) {
   const key = s.id + "/" + kind;
   const box = h("div", { class: "cols", "data-class": key });
   const fill = () => box.replaceChildren(...classCols(s, kind, classCache[key].data));
-  if (classCache[key]) fill(); else box.append(h("div", { class: "card" }, emptyBox("loader", "Wczytuję…")));
-  loadClass(key).then((changed) => { if (changed && box.isConnected) fill(); });
+  const cached = !!classCache[key];
+  if (cached) fill(); else box.append(h("div", { class: "card" }, emptyBox("loader", "Wczytuję…")));
+  // „bez zmian” nie wystarcza, gdy to pole jeszcze pokazuje „Wczytuję…”: dane mogły przyjść do pola z poprzedniego
+  // rysowania (dwa render() tuż po sobie), a to zostałoby puste na zawsze
+  loadClass(key).then((changed) => { if ((changed || !cached) && box.isConnected && classCache[key]) fill(); });
   page.append(box);
   return page;
 }
@@ -1424,7 +1428,7 @@ function claudePromptsForm() {
         : "„Zrób lekcję” uruchamia Claude w folderze zajęć z samym tym poleceniem (i tym, co dopiszesz: feedback, życzenia). Ten sam skill wywołuje przycisk „Zrób lekcję” w rozmowie."),
     field("Prompt bazowy do lekcji (opcjonalnie)", h("textarea", { name: "lesson_base_prompt", rows: 3, placeholder: "puste = bez promptu, tylko skill" }, st.lesson_base_prompt || ""), "wide",
       gem ? "Dopisywany do polecenia przy każdej lekcji robionej w tle." : "Dodawany do instrukcji systemowych Claude przy każdej lekcji robionej w tle."),
-    field("Prompt bazowy do rozmowy (opcjonalnie)", h("textarea", { name: "chat_base_prompt", rows: 3, placeholder: "puste = zwykły Claude, bez promptu" }, st.chat_base_prompt || ""), "wide",
+    field("Prompt bazowy do rozmowy (opcjonalnie)", h("textarea", { name: "chat_base_prompt", rows: 3, placeholder: gem ? "puste = tylko zasady StudyFlow" : "puste = zwykły Claude, bez promptu" }, st.chat_base_prompt || ""), "wide",
       gem ? "Dopisywany do zasad Gemini w folderze zajęć — działa od następnego uruchomienia Gemini w CMD." : "Dodawany do instrukcji systemowych w rozmowach w aplikacji. Zmiana działa od nowej rozmowy albo po 15 min przerwy."));
   for (const name of ["lesson_command", "lesson_base_prompt", "chat_base_prompt"]) {
     f[name].addEventListener("change", async () => { await api("/api/settings", "POST", { [name]: f[name].value }); toast("Zapisano"); refresh(); });
@@ -1713,6 +1717,16 @@ function shareDialog(s) {
     acts(btn("Zamknij", closeModal, "")));
 }
 function phoneDialog() {
+  if (isGemini()) {  // Remote Control to funkcja Claude Code — w projekcie z Gemini zostaje strona nauki na telefonie
+    modal(h("h2", {}, "Telefon i Gemini"),
+      h("p", { class: "lead" }, "Rozmowy z telefonu (Remote Control) działają tylko w projektach z Claude — Antigravity CLI tego nie ma."),
+      h("ul", { class: "ol" },
+        h("li", {}, "Lekcje, ściągi i materiały otworzysz na telefonie przez „Strona w Tailnet” albo „Strona lokalnie” (pasek po lewej)."),
+        h("li", {}, "Z Gemini rozmawiasz w CMD w oknie rozmowy przy zajęciach."),
+        h("li", {}, "Rozmowy z telefonu wrócą po przełączeniu projektu na Claude (Ustawienia → AI).")),
+      acts(btn("Ustawienia AI", () => { closeModal(); go("#ustawienia"); }, "ghost", "sliders"), btn("Zamknij", closeModal, "primary")));
+    return;
+  }
   modal(h("h2", {}, "Claude na telefonie"),
     h("p", { class: "lead" }, "Rozmawiaj o materiale z dowolnego miejsca — także o kilku przedmiotach naraz."),
     h("ol", { class: "ol" },
