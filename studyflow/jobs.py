@@ -135,7 +135,7 @@ def _save_history(job: Job):
     """Dopisuje zakończone zadanie do historii projektu (co, kiedy, ile trwało — także po restarcie)."""
     if not job._history_file:
         return
-    res = {k: v for k, v in (job.result or {}).items() if k in ("cost_usd", "turns", "language", "speakers")}
+    res = {k: v for k, v in (job.result or {}).items() if k in ("cost_usd", "tokens", "provider", "turns", "language", "speakers")}
     rec = {"id": job.id, "kind": job.kind, "title": job.title, "meta": job.meta, "status": job.status,
            "created": job.created, "started": job.started, "finished": job.finished,
            "timings": job.timings(), "result": res, "error": job.stage if job.status == "error" else None}

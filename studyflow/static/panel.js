@@ -1113,7 +1113,7 @@ function viewSettings(r) {
     h("div", { class: "row" }, h("button", { class: "btn sm" }, "Zapisz"), btn("Otwórz folder", () => api("/api/open-folder", "POST", {}), "ghost sm", "folder"),
       btn("Inne projekty…", () => api("/api/launcher", "POST").then(() => toast("Otwieram listę projektów…")), "ghost sm", "layers")));
   page.append(section("folder", "Projekt", "Ten projekt to niezależny folder z całą nauką (wszystkie semestry). Inne projekty (np. drugi kierunek) otwierasz w osobnych oknach.", h("div", { class: "card" }, df)));
-  page.append(section("clock", "Historia zadań", "Co StudyFlow robił i ile to trwało: pobieranie, transkrypcje, lekcje Claude.", historyCard()));
+  page.append(section("clock", "Historia zadań", `Co StudyFlow robił i ile to trwało: pobieranie, transkrypcje, lekcje ${aiName()}.`, historyCard()));
   page.append(section("refresh", "Kopie zapasowe", "Robią się same: raz dziennie i zawsze przed aktualizacją StudyFlow. Leżą poza folderem aplikacji, więc aktualizacja ich nie usunie.", backupsCard()));
   const about = section("info", "O programie", "Wersja, aktualizacje i licencje.", aboutCard());
   about.dataset.anchor = "o-programie"; // #ustawienia/o-programie (np. klik w powiadomienie o aktualizacji)
@@ -1194,7 +1194,7 @@ function historyCard() {
     if (!list.length) { card.replaceChildren(emptyBox("clock", "Jeszcze nic się nie wydarzyło.")); return; }
     const sums = {};
     for (const j of list) if (j.status === "done" && j.timings && j.timings.took) { const k = j.kind; sums[k] = sums[k] || { n: 0, s: 0 }; sums[k].n++; sums[k].s += j.timings.took; }
-    const avg = Object.entries(sums).map(([k, v]) => h("span", { class: "pill" }, `${(JOB_KIND[k] || [k])[0]}: śr. ${fmtSecs(v.s / v.n)}`));
+    const avg = Object.entries(sums).map(([k, v]) => h("span", { class: "pill" }, `${k === "lesson" ? "Lekcje" : (JOB_KIND[k] || [k])[0]}: śr. ${fmtSecs(v.s / v.n)}`));
     const rows = list.slice(0, 40).map((j) => {
       const [label, ic] = jobLabel(j);
       const t = j.timings || {};
