@@ -1867,7 +1867,7 @@ function renderTailnet() {
     const t = S[r.state] || {};
     const st = t.busy ? "busy" : t.active ? "on" : t.error ? "err" : "off";
     return { ...r, t, st, on: (r.setting && !!S.data.settings[r.setting]) || st === "on" || st === "busy" };
-  });
+  }).filter((r) => !(r.which === "panel" && isGemini() && !r.on)); // Gemini: panel sterowania tylko z Claude (włączony da się wyłączyć)
   const sig = JSON.stringify(rows.map((r) => [r.st, r.on, r.t.url, r.t.error, !!r.t.reloading, r.t.network, !!r.t.public_blocked]));
   if (box.dataset.sig === sig) return; // bez podmiany przycisków co 2 s (kliknięcie nie ginie)
   box.dataset.sig = sig;
