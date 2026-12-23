@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -32,3 +33,19 @@ def test_stale_pid_of_other_program_is_not_killed(tmp_path, monkeypatch):
         assert other.poll() is None  # cudzy proces dalej działa
     finally:
         other.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="dowiązania folderów Windows")
+def test_python_behind_junction_is_ours(tmp_path, monkeypatch):
+    """Kopia z instalatora: uv podaje Pythona przez dowiązanie, a system prawdziwą ścieżkę procesu."""
+    real = Path(main._process_path(os.getpid())).parent
+    link = tmp_path / "cpython-3.12"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)
+    try:
+        monkeypatch.setattr(main, "APP_DIR", tmp_path / "app")
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "app" / "python.exe"))
+        monkeypatch.setattr(sys, "_base_executable", str(link / "python.exe"))
+        monkeypatch.setattr(sys, "base_prefix", str(link))
+        assert main._is_studyflow(os.getpid())
+    finally:
+        link.rmdir()  # samo dowiązanie

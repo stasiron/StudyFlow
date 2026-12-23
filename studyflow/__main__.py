@@ -259,13 +259,15 @@ def _is_studyflow(pid: int) -> bool:
     # %LOCALAPPDATA%\StudyFlow\python) — to jego ścieżkę widzi system
     dirs = (APP_DIR, Path(sys.executable).parent, Path(getattr(sys, "_base_executable", sys.executable)).parent,
             Path(sys.base_prefix))
-    return any(path.startswith(str(d).lower().rstrip("\\") + "\\") for d in dirs)
+    # resolve: uv trzyma Pythona za dowiązaniem (cpython-3.12-… → cpython-3.12.16-…), a system podaje prawdziwy folder
+    return any(path.startswith(str(d).lower().rstrip("\\") + "\\") for d in (*dirs, *(d.resolve() for d in dirs)))
 
 
 def _kill(pid: int) -> None:
     try:
         if sys.platform == "win32":
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15,
+            # bez /T: instalator aktualizacji (i ten proces) jest potomkiem zamykanego okna
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15,
                            creationflags=0x08000000)
         else:
             os.kill(pid, 9)

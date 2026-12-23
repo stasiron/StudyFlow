@@ -14,6 +14,8 @@ Wszystkie istotne zmiany w StudyFlow. Najnowsze na górze. Opis każdego wydania
 - Kopia mówi, których plików nie udało się skopiować, a plik z bardzo starą datą nie przerywa już całej kopii.
 - Rozmowę, której Claude Code nie ma zapisanej (np. na nowym komputerze), można kontynuować: Claude dostaje
   dotychczasowy przebieg z pierwszą wiadomością.
+- Poprawka: aktualizacja z aplikacji nie przerywa się już przy zamykaniu działającego StudyFlow.
+- Poprawka: instalator działa też uruchomiony z PowerShella 7 (wcześniej: „Nie udało się rozpakować programu uv”).
 
 ## Co nowego w 0.8.1
 
