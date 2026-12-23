@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -169,3 +170,13 @@ def summary(store: Store, days: int = 14, today: date | None = None) -> dict[str
 def reset_cache() -> None:
     with _lock:
         _cache.clear()
+
+
+@contextmanager
+def reloading():
+    """Podmiana pliku z zewnątrz (przywracanie kopii): bez zapisów w trakcie, potem odczyt od nowa."""
+    with _lock:
+        try:
+            yield
+        finally:
+            _cache.clear()

@@ -1,6 +1,6 @@
 ﻿; StudyFlow — kreator instalacji i odinstalowania (Inno Setup 6.7+).
 ;
-; Kompilacja:  ISCC installer\StudyFlow.iss [/DAppVersion=0.8.1] [/DUvVersion=… /DUvSha256=…]
+; Kompilacja:  ISCC installer\StudyFlow.iss [/DAppVersion=0.9.0] [/DUvVersion=… /DUvSha256=…]
 ; Wynik:       dist\StudyFlow-Setup.exe
 ;
 ; Co robi:
@@ -17,7 +17,7 @@
   #error Potrzebny Inno Setup 6.7 lub nowszy (CreateCustomForm z rozmiarem, ExecAndLogOutput)
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.8.1"
+  #define AppVersion "0.9.0"
 #endif
 #ifndef UvVersion
   #define UvVersion "0.13.10"
@@ -310,6 +310,7 @@ begin
   Result := Trim(Result);
 end;
 
+// bez /T: przy aktualizacji z aplikacji ten instalator jest jej procesem potomnym i zabiłby sam siebie
 procedure KillPids(Pids: String);
 var
   Code, P: Integer;
@@ -322,7 +323,7 @@ begin
     One := Trim(Copy(Pids, 1, P - 1));
     Delete(Pids, 1, P);
     if One <> '' then
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/PID ' + One + ' /T /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/PID ' + One + ' /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
 end;
 
@@ -351,6 +352,13 @@ begin
   Py := ExpandConstant('{app}\.venv\Scripts\python.exe');
   if FileExists(Py) then
     Exec(Py, '-m studyflow --quit', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code);
+  // --quit z wersji do 0.8.1 nie czeka na zamknięcie okien, więc czekamy tutaj (do ok. 15 s)
+  for I := 1 to 60 do
+  begin
+    if AppPids() = '' then
+      Exit;
+    Sleep(250);
+  end;
   KillPids(AppPids());
   for I := 1 to 20 do
   begin
@@ -505,8 +513,10 @@ begin
       DownloadPage.Download;
       Zip := ExpandConstant('{tmp}\uv.zip');
       Dest := ExpandConstant('{tmp}\uv');
-      if not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' +
-        Zip + ''' -DestinationPath ''' + Dest + ''' -Force"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      // tar.exe jest w Windows od 10 1803; Expand-Archive zawodził, gdy instalator startował z PowerShella 7
+      ForceDirectories(Dest);
+      if not Exec(ExpandConstant('{sys}\tar.exe'), '-xf "' + Zip + '" -C "' + Dest + '"', '', SW_HIDE,
+        ewWaitUntilTerminated, Code) or (Code <> 0) then
         RaiseException(CustomMessage('UvExtractFailed'));
       UvExe := FindFileIn(Dest, 'uv.exe');
       if UvExe = '' then

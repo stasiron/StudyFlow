@@ -3,6 +3,20 @@
 Wszystkie istotne zmiany w StudyFlow. Najnowsze na górze. Opis każdego wydania na GitHubie powstaje z sekcji
 „Co nowego w X.Y.Z” w tym pliku (`.github/workflows/release.yml`).
 
+## Co nowego w 0.9.0
+
+- **Eksportuj wszystko** (*Ustawienia → Kopie zapasowe*): jeden ZIP z całym projektem i nagraniami w *Pobranych*.
+- **Importuj z pliku…** w oknie z listą projektów: taki ZIP albo zwykła kopia → nowy projekt, np. na nowym komputerze.
+  Import niczego nie nadpisuje.
+- Poprawka: **Przywróć** zachowuje daty plików, więc materiały i lekcje wracają pod właściwe dni zajęć.
+- Poprawka: audio i wideo w *materiałach* oraz puste foldery są teraz w każdej kopii. Pomijane są tylko nagrania zajęć.
+- Poprawka: po przywróceniu kopii aplikacja nie wraca do starego czasu nauki ani starych rozmów z pamięci.
+- Kopia mówi, których plików nie udało się skopiować, a plik z bardzo starą datą nie przerywa już całej kopii.
+- Rozmowę, której Claude Code nie ma zapisanej (np. na nowym komputerze), można kontynuować: Claude dostaje
+  dotychczasowy przebieg z pierwszą wiadomością.
+- Poprawka: aktualizacja z aplikacji nie przerywa się już przy zamykaniu działającego StudyFlow.
+- Poprawka: instalator działa też uruchomiony z PowerShella 7 (wcześniej: „Nie udało się rozpakować programu uv”).
+
 ## Co nowego w 0.8.1
 
 - **Przełącznik wyglądu w nagłówku rozmowy:** *Czat* · *Czat + CMD* · *CMD*. Jednym kliknięciem, bez wchodzenia

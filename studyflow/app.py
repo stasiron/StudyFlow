@@ -1630,7 +1630,10 @@ def class_info(sid: str, kind: str):
 
 @app.get("/api/backups")
 def backups_list():
-    return {"items": backup.list_backups(), "folder": str(backup.folder()), "root": str(backup_root())}
+    items = backup.list_backups()
+    if items:  # najnowsza: czy czegoś nie dało się skopiować
+        items[0]["skipped"] = backup.read_meta(backup.folder() / items[0]["name"]).get("skipped") or []
+    return {"items": items, "folder": str(backup.folder()), "root": str(backup_root())}
 
 
 @app.post("/api/backups")
@@ -1638,10 +1641,21 @@ def backups_make():
     return backup.make_backup(get_store(), "reczna")
 
 
+@app.post("/api/backups/export")
+def backups_export():
+    """„Eksportuj wszystko”: ZIP z całym projektem i nagraniami w Pobranych — do importu na innym komputerze."""
+    out = backup.export_full(get_store())
+    if sys.platform == "win32":  # pokaż plik w Eksploratorze
+        subprocess.Popen(["explorer", "/select,", out["path"]])
+    return out
+
+
 @app.post("/api/backups/restore")
 def backups_restore(item: dict = Body(...)):
     if any(j["status"] in ("queued", "running") for j in jobs.list_jobs()):
         raise HTTPException(409, "Poczekaj, aż skończą się transkrypcje i lekcje w toku.")
+    if chat.busy():
+        raise HTTPException(409, "Claude właśnie odpowiada w rozmowie — poczekaj albo kliknij „Zatrzymaj”.")
     try:
         out = backup.restore(get_store(), item.get("name", ""))
     except FileNotFoundError as e:
