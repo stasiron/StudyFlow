@@ -3,7 +3,7 @@
 Wszystkie istotne zmiany w StudyFlow. Najnowsze na górze. Opis każdego wydania na GitHubie powstaje z sekcji
 „Co nowego w X.Y.Z” w tym pliku (`.github/workflows/release.yml`).
 
-## Nieopublikowane
+## Co nowego w 0.9.0
 
 - **Eksportuj wszystko** (*Ustawienia → Kopie zapasowe*): jeden ZIP z całym projektem i nagraniami w *Pobranych*.
 - **Importuj z pliku…** w oknie z listą projektów: taki ZIP albo zwykła kopia → nowy projekt, np. na nowym komputerze.
