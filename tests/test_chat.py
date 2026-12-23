@@ -191,6 +191,7 @@ def test_command_new_then_resume(c, monkeypatch):
     env = cfg["mcpServers"]["studyflow"]["env"]
     assert env["STUDYFLOW_ASK_URL"].endswith(f":8765/api/chat/{c.id}/ask") and env["STUDYFLOW_ASK_TOKEN"] == c.token
     assert chat.check_token(c, c.token) and not chat.check_token(c, "zly") and not chat.check_token(c, None)
+    monkeypatch.setattr(chat, "session_saved", lambda s: True)
     c.started = True
     cmd = c._cmd("claude")
     assert cmd[cmd.index("--resume") + 1] == c.session and "--session-id" not in cmd

@@ -56,7 +56,7 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .row { display: flex; gap: 8px; }
 input, select { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 9px; padding: 8px 11px; font: 14.5px var(--font); flex: 1; min-width: 0; }
 input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
-.err { color: var(--bad); font-size: 13px; margin: 4px 0 0; }
+.err, .card p.err { color: var(--bad); font-size: 13px; margin: 4px 0 0; }
 .foot { margin-top: auto; padding-top: 24px; color: var(--faint); font-size: 12.5px; text-align: center; }
 .empty { padding: 26px; text-align: center; color: var(--muted); }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 11px; font-weight: 500; }
@@ -70,6 +70,7 @@ input:focus, select:focus { outline: none; border-color: var(--accent); box-shad
   <div class="actions">
     <button class="btn primary" id="new">+ Nowy projekt</button>
     <button class="btn" id="existing">Otwórz istniejący folder…</button>
+    <button class="btn" id="import">Importuj z pliku…</button>
   </div>
   <div id="form"></div>
   <div class="foot">Każdy projekt jest niezależny: własny plan zajęć, przedmioty, nagrania, lekcje i ustawienia języka —<br>np. osobno dla kolejnych semestrów, kierunków albo dla innej osoby.</div>
@@ -159,6 +160,33 @@ $("#new").addEventListener("click", async () => {
 $("#existing").addEventListener("click", async () => {
   const r = await api.add_existing();
   if (r && r.project) { toast(`Dodano „${r.project.name}”`); render(); }
+});
+const fmtSize = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1e6)) + " MB");
+$("#import").addEventListener("click", async () => {
+  const z = await api.choose_import();
+  if (!z) return;
+  if (z.error) { toast(z.error); return; }
+  const f = $("#form");
+  const warn = [z.recordings_missing ? `W tym pliku nie ma nagrań audio (${z.recordings_missing} z ${z.recordings}) — transkrypcje i lekcje są. Nagrania ma plik z „Eksportuj wszystko”.` : "",
+    z.skipped.length ? `Przy tworzeniu pliku pominięto: ${z.skipped.slice(0, 5).join(", ")}${z.skipped.length > 5 ? "…" : ""}` : ""].filter(Boolean);
+  f.innerHTML = `<div class="card"><h3>Import projektu</h3><p>${z.created ? `Kopia z ${esc(new Date(z.created).toLocaleString("pl-PL", { dateStyle: "long", timeStyle: "short" }))} · ` : ""}${z.subjects} przedm. · ${fmtSize(z.size)}.
+      Powstanie nowy projekt, inne projekty zostaną bez zmian. Importuj tylko własne pliki.</p>
+    ${warn.map((w) => `<p class="err" style="margin-bottom:12px">${esc(w)}</p>`).join("")}
+    <label>Nazwa<input id="iname" value="${esc(z.name)}"></label>
+    <label>Folder (nowy albo pusty)<div class="row"><input id="ipath" value="${esc(z.folder)}"><button class="btn" id="ipick" type="button">Wybierz…</button></div></label>
+    <div id="ierr"></div>
+    <div class="actions" style="margin-top:6px"><button class="btn primary" id="igo">Importuj i otwórz</button><button class="btn ghost" id="icancel">Anuluj</button></div></div>`;
+  f.scrollIntoView({ behavior: "smooth", block: "end" });
+  $("#ipick").addEventListener("click", async () => { const d = await api.choose_folder(); if (d) $("#ipath").value = d; });
+  $("#icancel").addEventListener("click", () => (f.innerHTML = ""));
+  $("#igo").addEventListener("click", async () => {
+    const b = $("#igo"); b.disabled = true; b.textContent = "Importuję…"; $("#ierr").innerHTML = "";
+    const r = await api.import_project(z.path, $("#iname").value, $("#ipath").value);
+    if (r.error) { $("#ierr").innerHTML = `<p class="err">${esc(r.error)}</p>`; b.disabled = false; b.textContent = "Importuj i otwórz"; return; }
+    if (r.failed.length) { f.innerHTML = `<div class="card"><h3>Zaimportowano, ale nie wszystko</h3><p>Nie udało się zapisać (${r.failed.length}): ${esc(r.failed.slice(0, 10).join(", "))}</p></div>`; render(); return; }
+    f.innerHTML = ""; toast("Zaimportowano. Otwieram projekt…");
+    await api.open(r.project.id);
+  });
 });
 window.addEventListener("pywebviewready", () => { api = window.pywebview.api; render(); });
 </script>

@@ -7,6 +7,7 @@ import re
 import threading
 import unicodedata
 import uuid
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -302,6 +303,17 @@ class Store:
             migrate(data)
             self._data = data
             self._save_unlocked()
+
+    @contextmanager
+    def reloading(self):
+        """Podmiana plików projektu z zewnątrz (przywracanie kopii): nikt w tym czasie nie zapisuje studyflow.json,
+        a na końcu dane są wczytywane od nowa."""
+        with self._lock:
+            try:
+                yield
+            finally:
+                self.ensure_layout()
+                self.load()
 
     def _save_unlocked(self) -> None:
         tmp = self.file.with_suffix(".tmp")

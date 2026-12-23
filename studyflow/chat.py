@@ -51,6 +51,7 @@ log = logging.getLogger("studyflow.chat")
 CHATS_DIR = Path(".studyflow") / "czaty"
 IDLE_CLOSE_S = 15 * 60
 ASK_POLL_S = 25
+RECAP_CHARS = 12000   # tyle dotychczasowej rozmowy dostaje Claude, gdy jego własny zapis zniknął
 CHAT_TOOLS = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,ToolSearch,mcp__studyflow__zapytaj"
 DENIED_TOOLS = "Bash,AskUserQuestion"
 
@@ -88,6 +89,8 @@ class Chat:
         self.notes = True                  # „Dołącz notatki” (KONTEKST.md) — przy zmianie notatek idą do Claude
         self.notes_sent = ""               # skrót notatek, które Claude już dostał w tej sesji (żeby nie powtarzać)
         self.notes_pending = ""            # skrót notatek w bieżącej turze — „wysłane” dopiero po udanej odpowiedzi
+        self.recap = False                 # nowa sesja starej rozmowy → pierwsza wiadomość idzie z jej przebiegiem
+        self.gone = False                  # rozmowa odłączona (przywrócono kopię) — nie wolno jej już zapisać
         # stan w pamięci
         self.state = "idle"                # idle | thinking | asking
         self.proc: subprocess.Popen | None = None
@@ -119,6 +122,8 @@ class Chat:
         return d
 
     def save(self):
+        if self.gone:
+            return
         with self.lock:
             data = {**self.to_dict(), "session": self.session, "started": self.started, "notes_sent": self.notes_sent}
             data.pop("state", None)
@@ -187,9 +192,40 @@ class Chat:
         return cmd
 
     def _session_args(self) -> list[str]:
-        """--resume tylko dla rozmowy, którą Claude Code ma zapisaną (np. zaczętej w CMD); inaczej nowa o tym id."""
-        return ["--resume", self.session] if self.started or session_saved(self.session) \
-            else ["--session-id", self.session]
+        """--resume tylko dla rozmowy, którą Claude Code ma zapisaną (np. zaczętej w CMD); inaczej nowa o tym id.
+        Samo `started` nie wystarcza: na nowym komputerze (import, przywrócona kopia) zapisu Claude Code nie ma
+        i `--resume` kończy się błędem. Wtedy Claude dostaje przebieg rozmowy z pierwszą wiadomością (_recap)."""
+        if session_saved(self.session):
+            self.recap = False
+            return ["--resume", self.session]
+        self.started = False
+        self.recap = bool(self._history())
+        if self.recap:
+            self.notes_sent = ""  # nowa sesja nie zna notatek
+        return ["--session-id", self.session]
+
+    def _history(self) -> list[str]:
+        """Dotychczasowa rozmowa jako tekst; pusta, dopóki Claude nic nie odpowiedział."""
+        out, answered = [], False
+        for m in self.messages:
+            if m["role"] == "user":
+                text = m.get("text", "")
+            else:
+                text = "\n".join(p["text"] if p.get("type") == "text" else f"[pytanie: {p['question']} → {p.get('answer') or 'bez odpowiedzi'}]"
+                                 for p in m.get("parts", []) if p.get("type") in ("text", "ask")).strip()
+                answered = answered or bool(text)
+            if text.strip():
+                out.append(f"{'Uczeń' if m['role'] == 'user' else 'Ty'}: {text.strip()}")
+        return out if answered else []
+
+    def _recap(self, text: str) -> str:
+        lines = self._history()
+        if lines and lines[-1] == f"Uczeń: {text}":  # bieżąca wiadomość jest już w dymkach
+            lines.pop()
+        body = "\n\n".join(lines)
+        if len(body) > RECAP_CHARS:
+            body = "(początek pominięty)\n…" + body[-RECAP_CHARS:]
+        return f"Dotychczasowy przebieg tej rozmowy (kontynuujesz ją w nowej sesji):\n\n{body}"
 
     def _ensure_proc(self):
         if self.proc and self.proc.poll() is None:
@@ -305,6 +341,8 @@ class Chat:
             if not err and self.notes_pending:  # Claude naprawdę dostał notatki
                 self.notes_sent = self.notes_pending
             self.notes_pending = ""
+            if not err:
+                self.recap = False
             self._finish_cur(error=err, note=note)
             self.updated = time.time()
             self.set_state("idle")
@@ -386,7 +424,10 @@ class Chat:
 
     def _term_queue(self, text: str) -> str:
         """Wiadomość z czatu do Claude w CMD (wołane z blokadą): dymek od razu, tekst do wklejenia (z notatkami)."""
+        if self.term.phase != "claude":  # Claude wystartuje dopiero z tą wiadomością
+            self._session_args()
         sent = self._with_notes(text)
+        self.recap = False
         prev_notes = self.notes_sent
         if self.notes_pending:  # cofane w term_send_failed, gdy wiadomość nie dotrze
             self.notes_sent, self.notes_pending = self.notes_pending, ""
@@ -529,14 +570,15 @@ class Chat:
     def _with_notes(self, text: str) -> str:
         """Wiadomość do Claude z notatkami ucznia na początku — tylko gdy zaznaczone i zmieniły się od ostatniego
         wysłania w tej sesji (Claude pamięta poprzednie). W oknie rozmowy uczeń widzi samą swoją wiadomość."""
-        if not self.notes:
-            return text
-        ctx = notes.for_claude(self.subject, self.kind)
+        head = [self._recap(text)] if self.recap else []
+        ctx = notes.for_claude(self.subject, self.kind) if self.notes else ""
         digest = hashlib.sha1(ctx.encode()).hexdigest()[:16] if ctx else ""
-        if not ctx or digest == self.notes_sent:
+        if ctx and digest != self.notes_sent:
+            self.notes_pending = digest
+            head.insert(0, ctx)
+        if not head:
             return text
-        self.notes_pending = digest
-        return f"{ctx}\n\n---\nWiadomość ucznia:\n{text}"
+        return "\n\n---\n".join([*head, f"Wiadomość ucznia:\n{text}"])
 
     def set_notes(self, on: bool):
         with self.lock:
@@ -726,6 +768,8 @@ def list_chats(subject: str | None = None, kind: str | None = None) -> list[dict
     out = []
     d = chats_dir()
     for p in d.glob("*.json") if d.exists() else []:
+        if p.name.endswith(".mcp.json"):  # konfiguracja mostka, nie rozmowa
+            continue
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -772,6 +816,24 @@ def stop_all():
     for c in list(_chats.values()):
         if c.proc:
             c.stop()
+
+
+def busy() -> bool:
+    """Czy Claude właśnie odpowiada albo czeka na odpowiedź w którejś rozmowie."""
+    return any(c.state != "idle" for c in list(_chats.values()))
+
+
+def forget_all():
+    """Zamyka rozmowy i zapomina je — następne otwarcie czyta je z dysku (po przywróceniu kopii)."""
+    from . import terminal  # noqa: PLC0415 — terminal importuje chat
+    terminal.stop_all()
+    with _lock:
+        live = list(_chats.values())
+        _chats.clear()
+    for c in live:
+        if c.proc or c.cur:
+            c.stop()
+        c.gone = True
 
 
 def _reaper():

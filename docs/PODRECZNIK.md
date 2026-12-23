@@ -138,8 +138,14 @@ StudyFlow sam robi kopię projektu (ZIP):
 
 Kopie leżą w %APPDATA%\StudyFlow\kopie\<projekt> (można wskazać inny folder, np. OneDrive) — **poza folderem
 aplikacji i poza folderem projektu**, więc aktualizacja ani reinstalacja StudyFlow ich nie usunie. Zostaje 30 najnowszych.
-W kopii są plan, transkrypcje, lekcje i ustawienia; nagrania audio tylko po włączeniu tej opcji (dużo miejsca).
+W kopii są plan, transkrypcje, lekcje, materiały (także audio i wideo), rozmowy i ustawienia projektu; nagrania zajęć
+tylko po włączeniu tej opcji (dużo miejsca). Poza kopią zostają: kosz, logi, token Hugging Face i punkty odhaczone
+w checklistach (pamięta je przeglądarka). Jeśli jakiegoś pliku nie dało się odczytać, StudyFlow o tym powie.
 Przywracanie: Ustawienia → Kopie zapasowe → *Przywróć* (najpierw zawsze robi kopię obecnego stanu).
+
+**Przeniesienie na inny komputer:** Ustawienia → Kopie zapasowe → *Eksportuj wszystko* zapisuje w *Pobranych* jeden ZIP
+z całym projektem i nagraniami. Na drugim komputerze w oknie z listą projektów kliknij *Importuj z pliku…* i wskaż ten
+plik. Powstaje nowy projekt w pustym folderze; istniejące projekty zostają bez zmian. Token Hugging Face wpisz ponownie.
 
 **Aktualizacja**: StudyFlow raz dziennie pyta GitHuba o najnowszą wersję (tylko numer wersji, bez żadnych danych
 o Tobie; wyłączysz to w *Ustawienia → O programie*). Gdy jest nowa — plakietka przy *Ustawieniach* i powiadomienie.

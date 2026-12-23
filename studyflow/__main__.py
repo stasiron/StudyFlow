@@ -624,6 +624,38 @@ class LauncherApi:
         _refresh_jump_list()
         return {"project": proj}
 
+    def choose_import(self):
+        """„Importuj z pliku…”: wybór ZIP-a (kopia albo „Eksportuj wszystko”) i co w nim jest."""
+        import webview  # noqa: PLC0415
+        res = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Kopia StudyFlow (*.zip)",))
+        return self.inspect_import(res[0]) if res else None
+
+    def inspect_import(self, path: str):
+        from . import backup  # noqa: PLC0415
+        try:
+            out = backup.inspect_zip(Path(path))
+        except ValueError as e:
+            return {"error": str(e)}
+        safe = "".join("_" if c in '<>:"/\\|?*' else c for c in out["name"]).strip(" .")
+        return {**out, "folder": self.suggest_path(safe)}
+
+    def import_project(self, zip_path: str, name: str, path: str):
+        """ZIP → nowy projekt w pustym folderze. Istniejących projektów nie rusza."""
+        from . import backup  # noqa: PLC0415
+        name = (name or "").strip()
+        if not name:
+            return {"error": "Podaj nazwę projektu"}
+        dest = Path(path or "").expanduser()
+        if not dest.is_absolute():
+            return {"error": "Podaj pełną ścieżkę folderu"}
+        try:
+            out = backup.import_zip(Path(zip_path), dest)
+        except (ValueError, OSError) as e:
+            return {"error": str(e)}
+        proj = add_project(name, str(dest))
+        _refresh_jump_list()
+        return {"project": proj, **out}
+
     def add_existing(self):
         folder = self.choose_folder()
         if not folder:

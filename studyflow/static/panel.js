@@ -1258,28 +1258,36 @@ const REASONS = { codzienna: "codzienna", reczna: "ręczna", "przed-przywrocenie
 const reasonText = (r) => REASONS[r] || (r.startsWith("przed-wersja-") ? "przed aktualizacją do " + r.slice(13) : r);
 const fmtSize = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1e3)) + " kB");
 const fmtWhen = (iso) => { const d = iso.slice(0, 10); const t = iso.slice(11, 16); return (d === S.today ? "dziś" : shortDate(d)) + ", " + t; };
+const skippedText = (l) => `Uwaga: kopia bez ${plural(l.length, "pliku", "plików", "plików")}, których nie dało się odczytać: ${l.slice(0, 5).join(", ")}${l.length > 5 ? "…" : ""}`;
 function backupsCard() {
   const box = h("div", { class: "card" }, statusRow(true, "Sprawdzam…", null, "loader"));
   const fill = () => {
     const b = BACKUPS, items = b.items;
     const opts = h("form", { class: "stack", "data-autosave": "" }, toggle("backup_recordings", !!S.data.settings.backup_recordings, "Kopiuj też nagrania audio",
-      "Zajmuje dużo miejsca. Bez tego kopia ma transkrypcje, lekcje, plan i ustawienia."));
+      "Zajmuje dużo miejsca (każda z 30 kopii). Bez tego kopia ma transkrypcje, lekcje, materiały, plan i ustawienia. „Eksportuj wszystko” ma nagrania zawsze."));
     opts.addEventListener("change", async () => { await api("/api/settings", "POST", formData(opts)); toast("Zapisano"); refresh(); });
     const dir = h("form", { class: "row", onsubmit: async (e) => { e.preventDefault(); await api("/api/config", "POST", { backup_dir: dir.backup_dir.value }); BACKUPS = null; toast("Zapisano"); render(true); } },
       h("input", { name: "backup_dir", value: S.config.backup_dir || "", placeholder: b.root, style: "flex:1" }), h("button", { class: "btn sm" }, "Zapisz"));
-    box.replaceChildren(
+    box.replaceChildren(...[
       items.length ? statusRow(true, `Ostatnia kopia: ${fmtWhen(items[0].created)}`, `${plural(items.length, "kopia", "kopie", "kopii")} · najstarsze są usuwane po 30`)
         : statusRow(false, "Nie ma jeszcze kopii", "Pierwsza zrobi się sama — albo kliknij „Zrób kopię teraz”."),
-      h("div", { class: "row", style: "margin:16px 0" },
-        btn("Zrób kopię teraz", async (e) => { e.currentTarget.disabled = true; await api("/api/backups", "POST"); BACKUPS = null; toast("Kopia gotowa"); render(true); }, "primary sm", "check"),
+      items.length && items[0].skipped.length ? h("div", { class: "note warn" }, icon("alert"), h("div", {}, skippedText(items[0].skipped))) : null,
+      h("div", { class: "row", style: "margin:16px 0;flex-wrap:wrap" },
+        btn("Zrób kopię teraz", async (e) => { e.currentTarget.disabled = true; const r = await api("/api/backups", "POST"); BACKUPS = null; toast(r.skipped.length ? skippedText(r.skipped) : "Kopia gotowa", r.skipped.length ? 12000 : undefined); render(true); }, "primary sm", "check"),
+        btn("Eksportuj wszystko", async (e) => { const b = e.currentTarget; b.disabled = true; toast("Eksportuję cały projekt z nagraniami…", 60000);
+          try { const r = await api("/api/backups/export", "POST"); toast(r.skipped.length ? skippedText(r.skipped) : `Gotowe: ${r.name} (Pobrane, ${fmtSize(r.size)})`, 12000); } finally { b.disabled = false; } }, "sm", "download",
+          { title: "Jeden plik ZIP z całym projektem i nagraniami — np. do przeniesienia na inny komputer" }),
+        btn("Importuj z pliku…", () => api("/api/launcher", "POST").then(() => toast("W oknie z listą projektów kliknij „Importuj z pliku…”. Import tworzy nowy projekt, ten zostaje bez zmian.", 9000)), "ghost sm", "upload"),
         btn("Pokaż folder", () => api("/api/open-folder", "POST", { which: "backups" }), "ghost sm", "folder")),
       items.length ? h("div", {}, items.slice(0, 5).map((x) => h("div", { class: "backup-row" },
         h("div", { class: "grow" }, h("div", { style: "font-weight:560" }, fmtWhen(x.created)), h("div", { class: "small muted" }, `${reasonText(x.reason)} · ${fmtSize(x.size)}`)),
         btn("Przywróć", async () => {
           if (!(await ask("Przywrócić tę kopię?", `Pliki projektu wrócą do stanu z ${fmtWhen(x.created)}. Najpierw zrobię kopię obecnego stanu, więc zawsze możesz to cofnąć.`, "Przywróć"))) return;
-          const r = await api("/api/backups/restore", "POST", { name: x.name }); BACKUPS = null; toast(`Przywrócono ${plural(r.restored, "plik", "pliki", "plików")}`); refresh(); render(true); }, "ghost sm")))) : null,
+          const r = await api("/api/backups/restore", "POST", { name: x.name }); BACKUPS = null;
+          toast(`Przywrócono ${plural(r.restored, "plik", "pliki", "plików")}` + (r.failed.length ? `. Nie udało się: ${r.failed.slice(0, 5).join(", ")} — zamknij programy, które ich używają, i spróbuj ponownie.` : ""), r.failed.length ? 15000 : 2500);
+          setTimeout(() => location.reload(), r.failed.length ? 15000 : 1500); }, "ghost sm")))) : null,
       h("details", { class: "adv" }, h("summary", {}, "Zaawansowane"), h("div", { class: "stack" }, opts,
-        field("Folder na kopie (np. OneDrive albo dysk zewnętrzny)", dir, "", "Puste = folder ustawień StudyFlow w profilu użytkownika."))));
+        field("Folder na kopie (np. OneDrive albo dysk zewnętrzny)", dir, "", "Puste = folder ustawień StudyFlow w profilu użytkownika.")))].filter(Boolean));
   };
   if (BACKUPS) fill();
   api("/api/backups").then((d) => { const changed = JSON.stringify(d) !== JSON.stringify(BACKUPS); BACKUPS = d; if (changed && box.isConnected) fill(); }).catch(() => {});
